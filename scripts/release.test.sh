@@ -189,6 +189,9 @@ expect "proxy keys regex extracts both" "10.20.5.80,10.20.8.80" \
 
 # --- a stale-allowlist timeout is the known host condition; net() must retry on it ---
 guard "net() retries a 124 timeout" '[ "$rc" = 124 ]'
+# ...and so must the exit 128 the v0.2.10 close-out push produced: git's curl gave up on a
+# blackholed rotated CDN address at ~134s, long before net()'s own timeout could fire.
+guard "net() retries a 128 connect failure" '[ "$rc" = 128 ]'
 # --- every .env read goes through sudo (the v0.2.9 step-9 crash) ---
 guard "read_env uses sudo" 'read_env() { sudo sed'
 

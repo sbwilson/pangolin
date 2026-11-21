@@ -81,14 +81,21 @@ confirm() {
 net() {
   local t="$1"
   shift
-  local rc
+  local rc reason
   if timeout "$t" "$@"; then
     return 0
   else
     rc=$?
   fi
-  if [ "$rc" = 124 ] && systemctl list-unit-files --no-legend --no-pager 'pangolin-allowlist.service' 2>/dev/null | grep -q .; then
-    warn "timed out after ${t}s: $* (stale allowlist?)"
+  # rc 124: our timeout fired on a hung connect - the stale-allowlist signature. rc 128: git/gh
+  # gave up on the connect themselves (curl "Failed to connect" after ~134s of SYN retransmits,
+  # the v0.2.10 close-out) before our own timeout could fire. Both mean: re-resolve, retry once.
+  # A 128 that was never a network failure (bad ref, rejected push) just fails identically again.
+  reason=
+  [ "$rc" = 124 ] && reason="timed out after ${t}s"
+  [ "$rc" = 128 ] && reason="exited 128"
+  if [ -n "$reason" ] && systemctl list-unit-files --no-legend --no-pager 'pangolin-allowlist.service' 2>/dev/null | grep -q .; then
+    warn "$reason: $* (stale allowlist?)"
     warn "re-resolving the egress allowlist and retrying once"
     sudo systemctl restart pangolin-allowlist.service
     timeout "$t" "$@"
