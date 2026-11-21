@@ -14,6 +14,8 @@
 #   --timeout SECS     PANGOLIN_UPGRADE_TIMEOUT passed to the upgrade (default: 180)
 #   --ci-timeout SECS  ceiling for waiting on CI and the release run (default: 2700)
 #   --force-proxy      re-run pangolin reconfigure even when .env already matches
+#   --resume           resume an interrupted release: re-prove the finished phases from origin
+#                      and the live host and skip them; the tag on origin is never moved or reused
 #
 # Config: scripts/release.conf (or RELEASE_CONF=/path) supplies APP_HOST and PROXY_HOSTS;
 # see scripts/release.conf.example. The script refuses to run anywhere that is not the app
@@ -38,6 +40,7 @@ VERSION=""
 BRANCH="develop"
 IMAGE_REPO="ghcr.io/sbwilson/pangolin"
 DRY=0
+RESUME=0
 DO_RECONFIGURE=1
 FORCE_PROXY=0
 UPGRADE_TIMEOUT="${PANGOLIN_UPGRADE_TIMEOUT:-180}"
@@ -51,6 +54,10 @@ REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 WORK=""
 EVID=""
 TAG_PUSHED=0
+# resume state: RESUME_TAG_OK is set by resume_assess only when the tag on origin points at a
+# commit on $BRANCH whose CI is green; RESUME_CI_URL records that run for the evidence log.
+RESUME_TAG_OK=0
+RESUME_CI_URL=""
 CLEAN_COPIES=()
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -159,7 +166,19 @@ on_error() {
   if [ "$ERROR_SHOWN" = 1 ]; then return 0; fi
   ERROR_SHOWN=1
   printf '\n\033[1;31mrelease failed (exit %s).\033[0m\n' "$rc" >&2
-  if [ "$TAG_PUSHED" = 1 ] && [ "$DRY" = 0 ]; then
+  if [ "$RESUME" = 1 ]; then
+    # A resume never pushes a tag (TAG_PUSHED stays 0), so the delete question below cannot
+    # fire: there is nothing this run created to clean up.
+    if [ "$RESUME_TAG_OK" = 1 ]; then
+      echo "This was a resume: the existing tag $VERSION stays exactly where it is. Resume never" >&2
+      echo "moves, deletes or re-pushes a tag. Fix the cause and re-run:" >&2
+      echo "  scripts/release.sh $VERSION --resume" >&2
+    else
+      echo "This was a resume that failed before the tag state was verified. This run did not" >&2
+      echo "touch the tag, but nothing about it is verified either: fix the pre-flight error" >&2
+      echo "above, then re-run scripts/release.sh $VERSION --resume." >&2
+    fi
+  elif [ "$TAG_PUSHED" = 1 ] && [ "$DRY" = 0 ]; then
     echo "The tag $VERSION was already pushed. A failed tag must never be reused." >&2
     echo "If the release itself succeeded (image published, host upgraded), answer no and" >&2
     echo "finish the remaining steps by hand; deleting the tag orphans the GitHub release." >&2
@@ -176,7 +195,7 @@ on_error() {
 trap on_error ERR
 
 usage() {
-  sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -184,6 +203,7 @@ usage() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
+    --resume) RESUME=1 ;;
     --branch)
       BRANCH="$2"
       shift
@@ -209,15 +229,62 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# Resume is the opposite of a dry run: it exists to finish mutations a crashed run started.
+# Refuse the pair here, before anything reads repo, host or network state.
+if [ "$RESUME" = 1 ] && [ "$DRY" = 1 ]; then
+  die "usage: --resume cannot be combined with --dry-run"
+fi
+
 case "$VERSION" in
   v[0-9]*.[0-9]*.[0-9]*) ;;
   *) die "usage: scripts/release.sh vX.Y.Z [options] (see --help)" ;;
 esac
 
+# ---------- evidence: import what previous runs on this version already recorded ----------
+# An interrupted run's work dir is evidence, not garbage: every older work dir matching
+# ${TMPDIR:-/tmp}/pangolin-release-$VERSION.* gets its evidence.md appended into this run's log,
+# oldest first, before any fresh section is written. Appended only - never overwritten, never
+# dropped - so the close-out page reads chronologically: previous run(s), this run, Decision.
+# Ordered with ls -dt (newest first) reversed instead of GNU find -printf so the same selection
+# runs on BSD finds too; direct children only, same glob, same oldest-first result.
+import_previous_evidence() {
+  local base="${TMPDIR:-/tmp}" d d2 imported=0
+  local -a found=()
+  for d2 in "$base"/pangolin-release-"$VERSION".*/; do
+    d="${d2%/}"
+    [ -d "$d" ] || continue
+    [ "$d" = "$WORK" ] && continue
+    found+=("$d")
+  done
+  if [ "${#found[@]}" = 0 ]; then
+    log "no previous work dir for $VERSION under $base; nothing to import"
+    return 0
+  fi
+  while IFS= read -r d; do
+    if [ ! -r "$d" ]; then
+      warn "previous work dir $d is not readable; continuing without it"
+      continue
+    fi
+    if [ ! -f "$d/evidence.md" ]; then
+      log "previous work dir $d has no evidence.md; nothing to import from it"
+      continue
+    fi
+    printf '\n### Imported evidence from a previous run (%s)\n\n' "$d" >>"$EVID"
+    if cat "$d/evidence.md" >>"$EVID"; then
+      log "imported $d/evidence.md"
+      imported=$((imported + 1))
+    else
+      warn "could not read $d/evidence.md; continuing"
+    fi
+  done < <(ls -1dt "${found[@]}" | awk '{a[NR]=$0} END{for (i = NR; i > 0; i--) print a[i]}')
+  [ "$imported" = 0 ] || log "imported evidence from $imported previous run(s) of $VERSION"
+}
+
 cd "$REPO_DIR"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/pangolin-release-$VERSION.XXXXXX")
 EVID="$WORK/evidence.md"
 : >"$EVID"
+import_previous_evidence
 
 # ---------- config ----------
 CONF="${RELEASE_CONF:-$SCRIPT_DIR/release.conf}"
@@ -247,8 +314,13 @@ preflight() {
   ) &
   SUDO_KEEPALIVE_PID=$!
 
-  if [ -d "$VERSION" ] || git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null ||
-    net 30 git ls-remote --exit-code --tags origin "$VERSION" >/dev/null 2>&1; then
+  # Without --resume a pre-existing tag is always fatal (never reuse a tag). With --resume the
+  # tag is the whole point: resume_assess below decides whether it is a valid resume target.
+  if [ "$RESUME" = 0 ] &&
+    {
+      [ -d "$VERSION" ] || git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null ||
+        net 30 git ls-remote --exit-code --tags origin "$VERSION" >/dev/null 2>&1
+    }; then
     die "tag $VERSION already exists locally or on origin: never reuse a tag; bump the version"
   fi
   # --force: tags on this machine are a mirror of origin's, not local work; if one drifted
@@ -269,7 +341,15 @@ preflight() {
   [ -n "$PROXY_HOSTS" ] || PROXY_HOSTS=$(read_env PANGOLIN_PROXY_HOSTS)
   [ -n "$PROXY_HOSTS" ] || die "PROXY_HOSTS is unset: set it in $CONF (comma-separated NPM addresses)"
 
-  PREV=$(git describe --tags --abbrev=0 "$BRANCH" 2>/dev/null || true)
+  if [ "$RESUME" = 1 ]; then
+    # The interrupted run's tag is now on this branch, so `describe $BRANCH` would answer with
+    # $VERSION itself and the release notes would come out empty: describe from the tag's parent.
+    git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null ||
+      die "tag $VERSION not found: nothing to resume, run without --resume"
+    PREV=$(git describe --tags --abbrev=0 "$(git rev-list -n 1 "$VERSION")^" 2>/dev/null || true)
+  else
+    PREV=$(git describe --tags --abbrev=0 "$BRANCH" 2>/dev/null || true)
+  fi
   [ -n "$PREV" ] || die "no previous tag found on $BRANCH"
   git merge-base --is-ancestor "$PREV" "$BRANCH" || die "$PREV is not an ancestor of $BRANCH"
 
@@ -281,9 +361,66 @@ preflight() {
   [ "$LIVE_SCHEMA" -le "$MIGRATIONS" ] ||
     die "live schema $LIVE_SCHEMA is ahead of the build's $MIGRATIONS migrations"
 
+  local resume_note="off"
+  [ "$RESUME" = 1 ] && resume_note="on"
   section "Pre-flight" "live version: $LIVE_VERSION" "live schema: $LIVE_SCHEMA" \
     "target: $VERSION with $MIGRATIONS migrations" "previous tag: $PREV" \
-    "branch: $BRANCH at $local_sha" "app host: $APP_HOST" "proxy hosts: $PROXY_HOSTS"
+    "branch: $BRANCH at $local_sha" "app host: $APP_HOST" "proxy hosts: $PROXY_HOSTS" \
+    "resume: $resume_note"
+  if [ "$RESUME" = 1 ] && [ "$LIVE_VERSION" = "$VERSION" ]; then
+    log "resume: the host already reports $VERSION; the backup gate and the upgrade will be skipped"
+  fi
+}
+
+# ---------- phase: resume assessment (only with --resume, right after pre-flight) ----------
+resume_assess() {
+  # Resume is a state read, not a journal replay: every skip is re-proved here from origin (and,
+  # for the upgrade, from pre-flight's pangolin status), so the mode is idempotent and safe to
+  # re-run after another crash. Nothing below mutates: an existing tag is judged, never moved,
+  # deleted or re-pushed. log rather than step: the 12 numbered banners keep their meaning, and
+  # each skipped phase marks its own banner skipped when the run order reaches it.
+  log "resume: reading the released state from origin"
+  # After preflight's fetch a tag on origin is present locally too; a tag that is missing even
+  # now means nothing was ever released.
+  git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null ||
+    die "tag $VERSION not found: nothing to resume, run without --resume"
+  # Present locally but absent from origin: the old run died between tagging and pushing it.
+  # ls-remote exits 2 on a genuine miss and 128 (or net()'s 124) when the query itself failed;
+  # only the genuine miss may recommend deleting anything on this flaky host.
+  local rc=0
+  net 30 git ls-remote --exit-code --tags origin "$VERSION" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" = 2 ]; then
+    die "tag $VERSION exists locally but not on origin: the run died between tagging and push; run 'git tag -d $VERSION' to drop the unpublished tag, then re-run without --resume"
+  elif [ "$rc" != 0 ]; then
+    die "could not query origin for tag $VERSION (exit $rc): re-run scripts/release.sh $VERSION --resume once connectivity allows; the tag was not touched and nothing was deleted"
+  fi
+  PAGE_SHA=$(git rev-list -n 1 "$VERSION")
+  log "resume: tag $VERSION is on origin at $PAGE_SHA"
+  git merge-base --is-ancestor "$PAGE_SHA" "origin/$BRANCH" ||
+    die "tag $VERSION is not on origin/$BRANCH: never move or retag it; delete it by hand (git push --delete origin $VERSION; git tag -d $VERSION) only to retry this release under a new version"
+  # The skip evidence for the page/CI/tag phases: one completed green push run on the tag commit.
+  # A gh failure (nonzero exit) is a connectivity problem, never tag evidence: it dies without
+  # delete advice. An empty but successful answer is genuine: that tag commit has no CI run.
+  local json line id status conclusion url
+  rc=0
+  json=$(net 60 gh run list --branch "$BRANCH" --event push --commit "$PAGE_SHA" --limit 1 --json databaseId,status,conclusion,url) || rc=$?
+  if [ "$rc" != 0 ]; then
+    die "could not query GitHub for a CI run on the tag commit $PAGE_SHA (exit $rc): re-run scripts/release.sh $VERSION --resume once connectivity allows; the tag was not touched and nothing was deleted"
+  fi
+  line=$(printf '%s' "$json" | jq -r '.[0] | "\(.databaseId) \(.status) \(.conclusion) \(.url)"' 2>/dev/null || true)
+  { [ -n "$line" ] && [ "$line" != "null null null null" ]; } ||
+    die "no CI run found on the tag commit $PAGE_SHA: resume skips only on a green ci.yml run on the tag; never reuse a tag like this - delete it by hand (git push --delete origin $VERSION; git tag -d $VERSION) and release a new version"
+  read -r id status conclusion url <<<"$line"
+  { [ "$status" = "completed" ] && [ "$conclusion" = "success" ]; } ||
+    die "CI on the tag commit $PAGE_SHA: status $status conclusion $conclusion ($url): resume skips only on a green ci.yml run on the tag; never move or retag $VERSION - delete it by hand (git push --delete origin $VERSION; git tag -d $VERSION) if this release must be retried"
+  RESUME_CI_URL="$url"
+  RESUME_TAG_OK=1
+  log "resume: CI is green on the page commit ($url); page draft, CI wait and tagging will be skipped"
+  section "Resume assessment" "tag: $VERSION on origin at $PAGE_SHA" \
+    "branch: $PAGE_SHA is an ancestor of origin/$BRANCH" \
+    "CI on the tag commit: $url (run $id) -> $conclusion" \
+    "host at pre-flight: $LIVE_VERSION (schema $LIVE_SCHEMA); target: $VERSION (schema $MIGRATIONS)" \
+    "skips are decided from this evidence only: every later phase that cannot prove itself runs"
 }
 
 # ---------- phase: real-data migration proof (before the tag) ----------
@@ -306,13 +443,22 @@ real_data_proof() {
 
 # ---------- phase: draft and commit the page ----------
 release_notes() {
-  git log --no-merges --pretty=format:'- %s (`%h`)' "$PREV..$BRANCH"
+  # release_notes RANGE: the git range to list. The close-out passes $PREV..$PAGE_SHA (not the
+  # branch tip) so a late resume cannot inflate the notes with commits that landed after the
+  # tag; when the tip is still the page commit the output is identical to the draft's.
+  git log --no-merges --pretty=format:'- %s (`%h`)' "$1"
 }
 
 draft_page() {
+  if [ "$RESUME_TAG_OK" = 1 ]; then
+    step "drafting and committing docs/release-$VERSION.md (skipped on resume: page commit is already tagged)"
+    section "Draft page (skipped on resume)" \
+      "the interrupted run committed the page at $PAGE_SHA and tagged it; resume assessment proved CI green on that commit"
+    return 0
+  fi
   step "drafting and committing docs/release-$VERSION.md"
   local notes page
-  notes=$(release_notes)
+  notes=$(release_notes "$PREV..$BRANCH")
   page="# Release $VERSION
 
 Generated by \`scripts/release.sh\` on $(date -u '+%Y-%m-%d %H:%M UTC'). The tag goes on this
@@ -394,6 +540,14 @@ wait_for_run() {
 }
 
 push_tag_and_ci() {
+  if [ "$RESUME_TAG_OK" = 1 ]; then
+    step "push $BRANCH and wait for CI on the page commit (skipped on resume: CI green on $PAGE_SHA)"
+    section "CI on the page commit (skipped on resume)" "$RESUME_CI_URL -> success (proven in the Resume assessment)"
+    step "gate 1 of 3: tag $VERSION on the green page commit (skipped on resume: tag already on origin, never moved)"
+    section "Tag (skipped on resume)" "$(git tag -n99 "$VERSION")" "tag commit: $PAGE_SHA" \
+      "resume never moves, deletes or re-pushes this tag"
+    return 0
+  fi
   step "push $BRANCH and wait for CI on the page commit"
   log "page commit under test: $PAGE_SHA"
   net 600 git push origin "$BRANCH"
@@ -413,9 +567,31 @@ push_tag_and_ci() {
 # ---------- phase: release run, digest, published ----------
 release_run() {
   step "release run for $VERSION, then image digest and published release"
-  wait_for_run --workflow Release --branch "$VERSION"
+  local json="" line="" id="" status="" conclusion=""
+  local resumed_done=0
+  if [ "$RESUME_TAG_OK" = 1 ]; then
+    # Resume pre-check, positive evidence only: a completed green Release workflow on the tag
+    # means there is nothing to wait for. Still running or not visible yet falls through to the
+    # normal wait; a completed failure falls through too and dies below, exactly as fresh does.
+    json=$(net 60 gh run list --workflow Release --branch "$VERSION" --limit 1 --json databaseId,status,conclusion,url || true)
+    line=$(printf '%s' "$json" | jq -r '.[0] | "\(.databaseId) \(.status) \(.conclusion) \(.url)"' 2>/dev/null || true)
+    if [ -n "$line" ] && [ "$line" != "null null null null" ]; then
+      read -r id status conclusion RUN_URL <<<"$line"
+      if [ "$status" = "completed" ] && [ "$conclusion" = "success" ]; then
+        RUN_CONCLUSION="$conclusion"
+        resumed_done=1
+        log "resume: release run already finished: $RUN_URL -> success; not waiting"
+      fi
+    fi
+  fi
+  if [ "$resumed_done" = 1 ]; then
+    section "Release run wait (skipped on resume)" \
+      "already-completed green release run: $RUN_URL -> $RUN_CONCLUSION" \
+      "the image digest captured below is the queryable-image proof"
+  else
+    wait_for_run --workflow Release --branch "$VERSION"
+  fi
   local jobs
-  local id
   id=$(net 60 gh run list --workflow Release --branch "$VERSION" --limit 1 --json databaseId | jq -r '.[0].databaseId')
   jobs=$(net 60 gh run view "$id" --json conclusion,jobs --jq '.jobs[] | "\(.conclusion)\t\(.name)"')
   section "Release run $RUN_URL" "conclusion: $RUN_CONCLUSION" "$jobs"
@@ -433,6 +609,12 @@ release_run() {
 
 # ---------- phase: manual backup gate ----------
 backup_gate() {
+  if [ "$RESUME" = 1 ] && [ "$LIVE_VERSION" = "$VERSION" ]; then
+    step "manual backup gate: the upgrade does not start without it (skipped on resume: host already on $VERSION)"
+    section "Backup gate (skipped on resume)" \
+      "pangolin status already reported $VERSION at pre-flight: the interrupted run completed the upgrade, so its pre-upgrade backup belongs to that run's evidence"
+    return 0
+  fi
   step "manual backup gate: the upgrade does not start without it"
   cap "sudo pangolin backup (pre-upgrade)" sudo pangolin backup
   BACKUP_ID=$(printf '%s' "$CAP" | sed -n 's/^Backup \([0-9A-Z]*\) started/\1/p')
@@ -444,6 +626,12 @@ backup_gate() {
 
 # ---------- phase: upgrade ----------
 do_upgrade() {
+  if [ "$RESUME" = 1 ] && [ "$LIVE_VERSION" = "$VERSION" ]; then
+    step "gate 2 of 3: check the starting build, then upgrade $APP_HOST (skipped on resume: host already on $VERSION)"
+    section "Upgrade (skipped on resume)" \
+      "the host was on $VERSION at pre-flight; gate 2 was passed by the interrupted run, and post-upgrade proof below re-verifies version and schema on the live host"
+    return 0
+  fi
   step "gate 2 of 3: check the starting build, then upgrade $APP_HOST"
   local status now_version
   status=$(sudo pangolin status)
@@ -567,7 +755,7 @@ finish() {
   section "Copies deleted" "all check:upgrade copies and sidecars removed at $(date -u '+%Y-%m-%d %H:%M UTC')"
 
   local notes accepted
-  notes=$(release_notes)
+  notes=$(release_notes "$PREV..$PAGE_SHA")
   {
     printf '# Release %s\n\n' "$VERSION"
     printf 'Generated by `scripts/release.sh` on %s, %s UTC. Tag `%s` -> commit `%s`.\n' \
@@ -595,8 +783,9 @@ finish() {
 }
 
 # ---------- run ----------
-log "Pangolin Money release $VERSION (dry-run: $DRY)"
+log "Pangolin Money release $VERSION (dry-run: $DRY, resume: $RESUME)"
 preflight
+if [ "$RESUME" = 1 ]; then resume_assess; fi
 real_data_proof
 draft_page
 if [ "$DRY" = 1 ]; then exit 0; fi # unreachable today, kept honest if draft_page learns actions
