@@ -243,6 +243,35 @@ accounts: 4
 all check:upgrade copies and sidecars removed at 2026-11-21 05:26 UTC
 ```
 
+## Deviations
+
+Everything above this section was captured and written by `scripts/release.sh`
+during the run. This section is the one part written afterwards, about the
+run's own last failure:
+
+1. **The close-out push blackholed; the driver's self-heal missed it.** Step 12
+   deleted the copies, recorded acceptance, assembled this page and committed
+   it, then `net 600 git push origin develop` died: `Failed to connect to
+   github.com port 443 after 133988 ms`, exit 128. Two causes stacked. First,
+   `github.com` answers with several rotating A records and the egress
+   allowlist renders whatever DNS returned at its last pass: `nc github.com
+   443` connected instantly (it drew an allowed address) while git drew one
+   that was not. Second, `net()` heals the stale-allowlist signature by exit
+   code, and it only knew 124 (our own timeout). git's curl gave up on the
+   blackholed route with 128 after ~134 s of SYN retransmits, long before the
+   600 s timeout could fire, so the poke-allowlist-and-retry never ran. The
+   driver aborted, and the error handler asked the tag question; the answer
+   was NO: the tag, the published release, the image digest and the upgraded
+   host were all healthy and stayed untouched, per the never-reuse rule.
+   Recovery the next day (2026-11-22): the current `github.com` addresses were
+   appended to `/opt/pangolin/allowlist.conf` as static `:443` entries
+   (belt-and-suspenders alongside the rotating hostname entries),
+   `pangolin-allowlist.service` was restarted, and the driver's own close-out
+   commit was re-pushed byte-identical (`dffb3e6..2e36846`). No step was
+   re-run by hand; every evidence section above is the driver's own capture.
+   Fixed in `89bf562`: `net()` treats exit 128 the same as 124 - re-resolve,
+   retry once - with a drift guard in `scripts/release.test.sh`.
+
 ## Decision
 
 Outcome: accepted.
