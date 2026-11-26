@@ -11,7 +11,7 @@ covers = ["LP-1", "LP-2"]
 after = ["8.3", "2.4", "2.8"]
 hitl = false
 risk = "high"
-unknown = "loan_terms.repayment_cadence allows weekly and fortnightly while domain/amortise is monthly; the working assumption is a monthly schedule with the cadence converted, until the seeded terms say otherwise."
+refine = true
 references = ["amortise consumer — packages/domain/src/planning/forecast-networth.ts, which must keep passing"]
 
 [[entry]]
