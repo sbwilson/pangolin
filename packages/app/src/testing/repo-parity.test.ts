@@ -1839,6 +1839,65 @@ function scenario(
       .filter((row) => row.entity.startsWith("leave-"))
       .map((row) => row.entity),
   );
+  // Loan rows (story 14.1) pin their account without cascade: both adapters must refuse the
+  // delete while any remains, including another loan's offset link, and both accept the same
+  // clear-then-delete cascade `leaveHousehold` runs before `accounts.deleteRows`.
+  const leaveLoan = newId<"Account">();
+  const leaveOffset = newId<"Account">();
+  const loanTerms = (accountId: Id<"Account">, offsetAccountId: Id<"Account"> | null) => ({
+    accountId,
+    lender: "Parity Bank",
+    loanType: "principal_and_interest" as const,
+    borrowedCents: 1,
+    startOn: "2026-01-15",
+    termMonths: 1,
+    repaymentCents: 1,
+    repaymentCadence: "monthly" as const,
+    comparisonRate: null,
+    yearlyExtraCapCents: null,
+    offsetAccountId,
+    createdAt: T,
+    updatedAt: T,
+  });
+  tx((r) => {
+    for (const id of [leaveLoan, leaveOffset]) {
+      r.accounts.insert(account(id, false), [
+        { accountId: id, personId: a, shareBp: 10000, createdAt: T, updatedAt: T },
+      ]);
+    }
+    r.loans.upsertTerms(loanTerms(leaveLoan, leaveOffset));
+    r.loans.insertRateChange({
+      id: newId<"LoanRateChange">(),
+      accountId: leaveLoan,
+      effectiveFrom: "2026-01-15",
+      rate: "6",
+      createdAt: T,
+      updatedAt: T,
+    });
+    r.loans.insertRateChange({
+      id: newId<"LoanRateChange">(),
+      accountId: leaveOffset,
+      effectiveFrom: "2026-01-15",
+      rate: "6",
+      createdAt: T,
+      updatedAt: T,
+    });
+  });
+  step("leave.loanRowsBlock", (r) => r.accounts.deleteRows(leaveLoan));
+  // The offset account is held by the other loan's terms as much as by its own rows.
+  step("leave.offsetRowsBlock", (r) => r.accounts.deleteRows(leaveOffset));
+  out["leave.loanDelete"] = tx((r) => {
+    r.loans.clearOffsetTo(leaveOffset);
+    r.loans.deleteForAccount(leaveOffset);
+    r.accounts.deleteRows(leaveOffset);
+    r.loans.deleteForAccount(leaveLoan);
+    r.accounts.deleteRows(leaveLoan);
+    return [
+      r.loans.findTerms(leaveLoan),
+      r.loans.listRateChanges(leaveLoan).length,
+      r.loans.listInterestEntries(leaveLoan).length,
+    ];
+  });
   // Hand-offs (story 3.6): person-scoped reads, the sender's projection, and file linking.
   const att1 = { id: newId<"Attachment">(), name: "n1", mime: "text/csv", bytes: 5, createdAt: T };
   const handoffRow = (attachmentId: string | null, recipientId: Id<"Person">, name: string) => ({

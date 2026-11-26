@@ -4,6 +4,7 @@ import {
   ACCOUNT_TYPES,
   type AccountSeedInfo,
   AppError,
+  addLoanRateChange,
   type Clock,
   checkSeedReferences,
   createAccount,
@@ -21,17 +22,20 @@ import {
   type Id,
   type IdGenerator,
   INSTITUTION_KINDS,
+  LOAN_TYPES,
   listCategories,
   listCategoryGroups,
   listLogins,
   listTransactions,
   type PersonViewer,
   personViewer,
+  REPAYMENT_CADENCES,
   recordBalanceSnapshot,
   type SeedKnown,
   type SeedTransactionInput,
   seedDefaults,
   seedTransactions,
+  setLoanTerms,
   type UnitOfWork,
   type UseCaseContext,
   updateHouseholdSettings,
@@ -282,6 +286,29 @@ const EVENT_SCHEMAS = {
     effectiveUntil: dateString.nullable().optional(),
     source: z.enum(["rule", "shortfall_override"]).default("rule"),
   }),
+  "loan.terms.set": z.strictObject({
+    type: z.literal("loan.terms.set"),
+    module: moduleName,
+    account: key,
+    lender: z.string().trim().min(1).max(120),
+    loanType: z.enum(LOAN_TYPES),
+    borrowedCents: z.number().int().positive(),
+    startOn: dateString,
+    termMonths: z.number().int().min(1).max(1200),
+    repaymentCents: z.number().int().positive(),
+    repaymentCadence: z.enum(REPAYMENT_CADENCES),
+    comparisonRate: z.string().min(1).nullable().optional(),
+    yearlyExtraCapCents: z.number().int().nonnegative().nullable().optional(),
+    offsetAccount: key.nullable().optional(),
+  }),
+  "loan.rate-change.created": z.strictObject({
+    type: z.literal("loan.rate-change.created"),
+    module: moduleName,
+    account: key,
+    effectiveFrom: dateString,
+    /** A decimal-string percent; the use case refuses anything else when it applies. */
+    rate: z.string().min(1),
+  }),
 } as const;
 
 type EventType = keyof typeof EVENT_SCHEMAS;
@@ -434,6 +461,10 @@ function checkReferences(event: SeedEvent, known: SeedKnown, at: string): string
     case "stage.created":
     case "goal.created":
     case "goal-rule.created":
+      break;
+    case "loan.terms.set":
+    case "loan.rate-change.created":
+      // Only the shared reference rules apply to these.
       break;
     case "institution.created":
     case "account.created":
@@ -861,6 +892,29 @@ function applyEvents(
         goalRules[event.key] = id;
         break;
       }
+      case "loan.terms.set":
+        setLoanTerms(ctx, {
+          accountId: accounts[event.account] as string,
+          lender: event.lender,
+          loanType: event.loanType,
+          borrowedCents: event.borrowedCents,
+          startOn: event.startOn,
+          termMonths: event.termMonths,
+          repaymentCents: event.repaymentCents,
+          repaymentCadence: event.repaymentCadence,
+          comparisonRate: event.comparisonRate ?? null,
+          yearlyExtraCapCents: event.yearlyExtraCapCents ?? null,
+          offsetAccountId:
+            event.offsetAccount == null ? null : (accounts[event.offsetAccount] as string),
+        });
+        break;
+      case "loan.rate-change.created":
+        addLoanRateChange(ctx, {
+          accountId: accounts[event.account] as string,
+          effectiveFrom: event.effectiveFrom,
+          rate: event.rate,
+        });
+        break;
     }
   }
   flushTransactions();

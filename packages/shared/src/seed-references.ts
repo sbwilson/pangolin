@@ -13,6 +13,8 @@ export type SeedReferenceEvent =
   | {
       readonly type: "account.created";
       readonly key: string;
+      /** The account type, when the caller records it; terms may only be set on a `home_loan`. */
+      readonly accountType?: string;
       readonly institution: string | null;
       readonly isPrivate: boolean;
       readonly owners: readonly { readonly person: string }[];
@@ -122,13 +124,30 @@ export type SeedReferenceEvent =
       readonly effectiveFrom: string;
       readonly effectiveUntil?: string | null | undefined;
       readonly source?: "rule" | "shortfall_override" | undefined;
+    }
+  | {
+      readonly type: "loan.terms.set";
+      readonly account: string;
+      /** `YYYY-MM-DD`; the date of the loan's first repayment. Rate changes cannot precede it. */
+      readonly startOn: string;
+      /** Optional linked offset account key. */
+      readonly offsetAccount?: string | null | undefined;
+    }
+  | {
+      readonly type: "loan.rate-change.created";
+      readonly account: string;
+      /** `YYYY-MM-DD`; never before the loan's `startOn`, never twice on one day. */
+      readonly effectiveFrom: string;
     };
 
 /** What the events checked so far created, by key. */
 export interface SeedKnown {
   readonly people: Set<string>;
   readonly institutions: Set<string>;
-  readonly accounts: Map<string, { isPrivate: boolean; owners: string[] }>;
+  readonly accounts: Map<
+    string,
+    { isPrivate: boolean; owners: string[]; type?: string | undefined }
+  >;
   /** The person an owner-only tag belongs to, or null for a shared one. */
   readonly tags: Map<string, string | null>;
   /** The person an owner-only payee belongs to, or null for a shared one. */
@@ -145,6 +164,11 @@ export interface SeedKnown {
   readonly goals: Set<string>;
   readonly stages: Set<string>;
   readonly goalRules: Set<string>;
+  /**
+   * Account keys whose loan terms an earlier event set, with the loan's `startOn` and the
+   * `effectiveFrom` days of the rate changes recorded so far.
+   */
+  readonly loanTerms: Map<string, { startOn: string; rates: Set<string> }>;
 }
 
 export function emptySeedKnown(): SeedKnown {
@@ -162,6 +186,7 @@ export function emptySeedKnown(): SeedKnown {
     goals: new Set(),
     stages: new Set(),
     goalRules: new Set(),
+    loanTerms: new Map(),
   };
 }
 
@@ -200,6 +225,7 @@ export function checkSeedReferences(event: SeedReferenceEvent, known: SeedKnown)
       known.accounts.set(event.key, {
         isPrivate: event.isPrivate,
         owners: event.owners.map((owner) => owner.person),
+        type: event.accountType,
       });
       if (event.institution !== null && !known.institutions.has(event.institution)) {
         bad(`unknown institution "${event.institution}"`);
@@ -343,6 +369,39 @@ export function checkSeedReferences(event: SeedReferenceEvent, known: SeedKnown)
       if (event.shareBp < 0 || event.shareBp > 10000) bad("shareBp must be in 0..10000");
       known.goalRules.add(event.key);
       break;
+    case "loan.terms.set": {
+      const account = known.accounts.get(event.account);
+      if (account === undefined) bad(`unknown account "${event.account}"`);
+      else if (account.type !== undefined && account.type !== "home_loan") {
+        bad(`account "${event.account}" is not a home loan`);
+      }
+      if (known.loanTerms.has(event.account))
+        bad(`loan terms for "${event.account}" are set twice`);
+      if (event.offsetAccount != null && !known.accounts.has(event.offsetAccount)) {
+        bad(`unknown offset account "${event.offsetAccount}"`);
+      }
+      known.loanTerms.set(event.account, { startOn: event.startOn, rates: new Set() });
+      break;
+    }
+    case "loan.rate-change.created": {
+      const terms = known.loanTerms.get(event.account);
+      if (terms === undefined) {
+        bad(`account "${event.account}" has no loan terms`);
+      } else {
+        if (event.effectiveFrom < terms.startOn) {
+          bad(
+            `a rate change on ${event.effectiveFrom} is before the loan starts on ${terms.startOn}`,
+          );
+        }
+        if (terms.rates.has(event.effectiveFrom)) {
+          bad(
+            `the loan "${event.account}" already has a rate change effective ${event.effectiveFrom}`,
+          );
+        }
+        terms.rates.add(event.effectiveFrom);
+      }
+      break;
+    }
     case "household.settings":
       if (
         event.householdPayAnchorPersonId != null &&

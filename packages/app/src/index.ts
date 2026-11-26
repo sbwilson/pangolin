@@ -666,6 +666,22 @@ export {
   updateTransactionInput,
 } from "./ledger/update-transaction.ts";
 export {
+  type AddLoanRateChangeInput,
+  addLoanRateChange,
+  addLoanRateChangeInput,
+} from "./loans/loan-rate-change.ts";
+export {
+  getLoanSchedule,
+  type LoanSchedule,
+  monthlyEquivalentCents,
+  nextDueDateAfter,
+} from "./loans/loan-schedule.ts";
+export {
+  type SetLoanTermsInput,
+  setLoanTerms,
+  setLoanTermsInput,
+} from "./loans/loan-terms.ts";
+export {
   BILL_ALERT_MISSED_PAYMENT_REVIEW,
   BILL_ALERT_PRICE_RISE_REVIEW,
   BILL_ALERT_REVIEW_KINDS,
@@ -1068,6 +1084,14 @@ export {
   type LatestImport,
   type LeakMerchantRow,
   LLM_PURPOSES,
+  LOAN_INTEREST_SOURCES,
+  LOAN_TYPES,
+  type LoanInterestEntryRow,
+  type LoanInterestSource,
+  type LoanRateChangeRow,
+  type LoanRepo,
+  type LoanTermsRow,
+  type LoanType,
   type OwnedAccount,
   type PayAnchorRepo,
   type PayAnchorRow,
@@ -1077,9 +1101,11 @@ export {
   type PayeeRow,
   type PlanningSettingRepo,
   type PlanningSettingRow,
+  REPAYMENT_CADENCES,
   type ReconcileStatus,
   type RecurringSeriesRepo,
   type RecurringSeriesRow,
+  type RepaymentCadence,
   type ScopedReference,
   type ScopedReferences,
   type ScopedRows,

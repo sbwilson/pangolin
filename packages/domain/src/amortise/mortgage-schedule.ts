@@ -3,7 +3,7 @@
 // principal, and an extra repayment goes to principal only — shortening the term, never the
 // payment. The net-worth projection and the loan schedule both walk this schedule.
 import { Decimal } from "@pangolin/shared";
-import type { PlainDate } from "@pangolin/shared/temporal";
+import { type PlainDate, Temporal } from "@pangolin/shared/temporal";
 
 /** Termination guard: a term running past 100 years is input error, not a mortgage. */
 const MAX_MONTHS = 1200;
@@ -13,6 +13,14 @@ const ScheduleDecimal = Decimal.clone({ precision: 40, rounding: Decimal.ROUND_H
 
 /** Replicates the private `DECIMAL_STRING_RE` in `shared/money.ts`: plain decimal strings only. */
 const DECIMAL_STRING_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+
+/** One step of a rate-change series: from `effectiveFrom` (inclusive) the loan carries `annualRatePercent`. */
+export interface MortgageRateChange {
+  /** `YYYY-MM-DD`; never before `startDate`, and strictly ascending through the series. */
+  readonly effectiveFrom: PlainDate;
+  /** Annual rate as a decimal-string percent, same contract as `MortgageScheduleInput.annualRatePercent`. */
+  readonly annualRatePercent: string;
+}
 
 export interface MortgageScheduleInput {
   /** The amount borrowed. A positive safe-integer number of cents. */
@@ -30,6 +38,13 @@ export interface MortgageScheduleInput {
   readonly extraRepaymentCents?: number;
   /** The date of the first repayment month; month `m` falls on `startDate + (m − 1)` months. */
   readonly startDate: PlainDate;
+  /**
+   * The loan's nominal rate over time (story 14.1). When present, month `m` accrues at the last
+   * change whose `effectiveFrom` is on or before the month date; months before the first change
+   * fall back to `annualRatePercent`. A single-rate loan may pass a one-row series or omit it.
+   * Omitted means today's behaviour: one fixed rate for the whole term.
+   */
+  readonly rateChanges?: readonly MortgageRateChange[];
 }
 
 /** One month of the walk. The nominal repayment is `interestCents + scheduledPrincipalCents`. */
@@ -68,6 +83,54 @@ function requireCents(name: string, value: number, positive: boolean): number {
   return value === 0 ? 0 : value;
 }
 
+/** Parses one rate (decimal-string percent, non-negative finite); throws `RangeError` naming `where`. */
+function parseRate(where: string, value: string): Decimal {
+  if (!DECIMAL_STRING_RE.test(value)) {
+    throw new RangeError(
+      `mortgageSchedule: ${where} is not a decimal string: ${JSON.stringify(value)}`,
+    );
+  }
+  const rate = new ScheduleDecimal(value);
+  if (!rate.isFinite() || rate.isNegative()) {
+    throw new RangeError(
+      `mortgageSchedule: ${where} must be a non-negative finite rate, got ${value}`,
+    );
+  }
+  return rate;
+}
+
+/**
+ * Validates a rate-change series — non-empty, strictly ascending, no change before `startDate`,
+ * every rate a valid decimal string — and returns it paired with its parsed rates.
+ */
+function requireRateChanges(
+  rateChanges: readonly MortgageRateChange[],
+  startDate: PlainDate,
+): { readonly effectiveFrom: PlainDate; readonly rate: Decimal }[] {
+  if (rateChanges.length === 0) {
+    throw new RangeError("mortgageSchedule: rateChanges must not be empty when given");
+  }
+  return rateChanges.map((change, index) => {
+    if (
+      index > 0 &&
+      Temporal.PlainDate.compare(change.effectiveFrom, rateChanges[index - 1]!.effectiveFrom) <= 0
+    ) {
+      throw new RangeError(
+        `mortgageSchedule: rateChanges must be strictly ascending, but change ${index} on ${change.effectiveFrom} is not after change ${index - 1} on ${rateChanges[index - 1]!.effectiveFrom}`,
+      );
+    }
+    if (Temporal.PlainDate.compare(change.effectiveFrom, startDate) < 0) {
+      throw new RangeError(
+        `mortgageSchedule: rateChanges[${index}] is effective ${change.effectiveFrom}, before the loan's start ${startDate}`,
+      );
+    }
+    return {
+      effectiveFrom: change.effectiveFrom,
+      rate: parseRate(`rateChanges[${index}].annualRatePercent`, change.annualRatePercent),
+    };
+  });
+}
+
 /**
  * Walks the loan month by month until the balance reaches exactly 0: interest on
  * `max(0, opening − offsetCents)` at `annualRatePercent ÷ 1200` rounded half-even, then the
@@ -96,10 +159,17 @@ export function mortgageSchedule(input: MortgageScheduleInput): MortgageSchedule
       `mortgageSchedule: annualRatePercent must be a non-negative finite rate, got ${input.annualRatePercent}`,
     );
   }
+  const series =
+    input.rateChanges === undefined
+      ? undefined
+      : requireRateChanges(input.rateChanges, input.startDate);
 
   const rows: MortgageScheduleRow[] = [];
   let totalInterestCents = 0;
   let openingCents = input.principalCents;
+  // The change in force: the last series row with `effectiveFrom` <= the month date; -1 while
+  // the walk sits before the first change, where `annualRatePercent` applies.
+  let inForce = -1;
   for (let month = 1; ; month++) {
     if (month > MAX_MONTHS) {
       throw new RangeError(
@@ -107,10 +177,21 @@ export function mortgageSchedule(input: MortgageScheduleInput): MortgageSchedule
       );
     }
 
+    const date = input.startDate.add({ months: month - 1 });
+    if (series !== undefined) {
+      while (
+        inForce + 1 < series.length &&
+        Temporal.PlainDate.compare(series[inForce + 1]!.effectiveFrom, date) <= 0
+      ) {
+        inForce += 1;
+      }
+    }
+    const rate = series === undefined || inForce === -1 ? annualRate : series[inForce]!.rate;
+
     // The offset reduces the interest base only; it never earns interest itself.
     const interestBaseCents = Math.max(0, openingCents - offsetCents);
     const interestCents = new ScheduleDecimal(interestBaseCents)
-      .times(annualRate)
+      .times(rate)
       .dividedBy(1200)
       .toDecimalPlaces(0, ScheduleDecimal.ROUND_HALF_EVEN)
       .toNumber();
@@ -131,7 +212,6 @@ export function mortgageSchedule(input: MortgageScheduleInput): MortgageSchedule
     );
     const closingCents = openingCents - scheduledPrincipalCents - extraPrincipalCents;
 
-    const date = input.startDate.add({ months: month - 1 });
     rows.push({
       month,
       date,

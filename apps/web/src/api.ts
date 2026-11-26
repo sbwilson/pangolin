@@ -916,6 +916,51 @@ export async function fetchAccountBalance(id: string): Promise<number> {
   return ((await res.json()) as { balanceCents: number }).balanceCents;
 }
 
+/** A loan's contract terms, as the schedule read returns them (story 14.1). */
+export interface LoanScheduleTerms {
+  readonly accountId: string;
+  readonly lender: string;
+  readonly loanType: string;
+  readonly borrowedCents: number;
+  readonly startOn: string;
+  readonly termMonths: number;
+  readonly repaymentCents: number;
+  readonly repaymentCadence: string;
+  readonly comparisonRate: string | null;
+  readonly yearlyExtraCapCents: number | null;
+  readonly offsetAccountId: string | null;
+}
+
+/** The projected figures the loan detail shows. */
+export interface LoanScheduleFacts {
+  readonly terms: LoanScheduleTerms;
+  readonly rateChanges: readonly { readonly effectiveFrom: string; readonly rate: string }[];
+  readonly currentRate: string;
+  readonly monthlyRepaymentCents: number;
+  readonly stillOwedCents: number;
+  readonly repaidPercent: number;
+  readonly interestStillToPayCents: number;
+  readonly totalInterestCents: number;
+  readonly monthsToPayoff: number;
+  readonly payoffDate: string;
+  readonly nextDueDate: string;
+  readonly interestPaidCents: number | null;
+}
+
+export interface LoanScheduleResult {
+  readonly accountId: string;
+  readonly accountName: string;
+  /** Null for a loan whose terms or starting rate are not recorded: the view offers to add them. */
+  readonly schedule: LoanScheduleFacts | null;
+}
+
+/** The loan detail's figures; a terms-free loan answers 200 with `schedule: null`. */
+export async function fetchLoanSchedule(id: string): Promise<LoanScheduleResult> {
+  const res = await fetch(`/api/accounts/${encodeURIComponent(id)}/loan-schedule`);
+  if (!res.ok) throw await apiError(res);
+  return (await res.json()) as LoanScheduleResult;
+}
+
 export const THEMES = [
   "clay-linen",
   "harbour-morning",

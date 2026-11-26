@@ -36,6 +36,7 @@ export { importRow } from "./import-row.ts";
 export { institution } from "./institution.ts";
 export { job } from "./job.ts";
 export { llmProvider, llmPurposeAssignment } from "./llm-provider.ts";
+export { loanInterestEntry, loanRateChange, loanTerms } from "./loan.ts";
 export { loginAttempt } from "./login-attempt.ts";
 export { payAnchor } from "./pay-anchor.ts";
 export { payee } from "./payee.ts";

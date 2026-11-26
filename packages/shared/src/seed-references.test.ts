@@ -36,6 +36,30 @@ const world: SeedReferenceEvent[] = [
   { type: "payee.created", key: "y", origin: null },
 ];
 
+/** An account created with a type; loan terms may only be set on a `home_loan`. */
+const typedAccount = (key: string, accountType: string): SeedReferenceEvent => ({
+  type: "account.created",
+  key,
+  institution: null,
+  isPrivate: false,
+  owners: [{ person: "p" }],
+  accountType,
+});
+const terms = (
+  over: { account?: string; startOn?: string; offsetAccount?: string | null } = {},
+): SeedReferenceEvent => ({
+  type: "loan.terms.set",
+  account: over.account ?? "mortgage",
+  startOn: over.startOn ?? "2026-01-15",
+  offsetAccount: over.offsetAccount ?? null,
+});
+const rateChange = (effectiveFrom: string, account = "mortgage"): SeedReferenceEvent => ({
+  type: "loan.rate-change.created",
+  account,
+  effectiveFrom,
+});
+const loan: SeedReferenceEvent = typedAccount("mortgage", "home_loan");
+
 describe("checkSeedReferences", () => {
   it("accepts events that name earlier keys", () => {
     expect(
@@ -254,5 +278,35 @@ describe("checkSeedReferences", () => {
     expect(last(...world, validSeries, validSeries)).toEqual([
       'recurring series key "rs1" is used twice',
     ]);
+  });
+
+  it("names loan terms on an unknown or non-loan account, set twice, or an unknown offset", () => {
+    expect(last(...world, terms({ account: "zz" }))).toEqual(['unknown account "zz"']);
+    expect(last(...world, typedAccount("sv", "savings"), terms({ account: "sv" }))).toEqual([
+      'account "sv" is not a home loan',
+    ]);
+    expect(last(...world, loan, terms())).toEqual([]);
+    expect(last(...world, loan, terms(), terms())).toEqual([
+      'loan terms for "mortgage" are set twice',
+    ]);
+    expect(last(...world, loan, terms({ offsetAccount: "nope" }))).toEqual([
+      'unknown offset account "nope"',
+    ]);
+    // A known account is a good offset, and an explicit null is no reference at all.
+    expect(last(...world, loan, terms({ offsetAccount: "s" }))).toEqual([]);
+    expect(last(...world, loan, terms({ offsetAccount: null }))).toEqual([]);
+  });
+
+  it("names a rate change with no terms, before the loan starts, or twice on one day", () => {
+    expect(last(...world, rateChange("2026-02-01", "a"))).toEqual([
+      'account "a" has no loan terms',
+    ]);
+    expect(last(...world, loan, terms(), rateChange("2026-01-15"))).toEqual([]);
+    expect(last(...world, loan, terms(), rateChange("2026-01-14"))).toEqual([
+      "a rate change on 2026-01-14 is before the loan starts on 2026-01-15",
+    ]);
+    expect(
+      last(...world, loan, terms(), rateChange("2026-02-01"), rateChange("2026-02-01")),
+    ).toEqual(['the loan "mortgage" already has a rate change effective 2026-02-01']);
   });
 });

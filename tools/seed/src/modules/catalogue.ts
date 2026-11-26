@@ -15,6 +15,8 @@ export const ACCOUNT_KEYS = {
   everyday: "joint-everyday",
   offset: "joint-offset",
   homeLoan: "joint-home-loan",
+  /** The story-14.1 tracer loan: fortnightly repayments, one rate change (data model § Accounts). */
+  fortnightlyLoan: "demo-fortnightly-loan",
   savings: "joint-savings",
   card: "joint-credit-card",
   privateA: "person-a-private",
@@ -26,6 +28,9 @@ export const OPENING_CENTS: Readonly<Record<string, number>> = {
   [ACCOUNT_KEYS.everyday]: 420_000,
   [ACCOUNT_KEYS.offset]: 1_850_000,
   [ACCOUNT_KEYS.homeLoan]: -52_000_000,
+  // The ledger stays flat at the projected schedule's still-owed on the seed's today; the
+  // Actual line from entered figures arrives in story 14.3.
+  [ACCOUNT_KEYS.fortnightlyLoan]: -59_077_213,
   [ACCOUNT_KEYS.savings]: 2_200_000,
   [ACCOUNT_KEYS.card]: -120_000,
   [ACCOUNT_KEYS.privateA]: 380_000,

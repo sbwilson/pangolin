@@ -64,6 +64,10 @@ import type {
   LlmProviderRow,
   LlmProviderSafeView,
   LlmPurposeAssignmentRow,
+  LoanInterestEntryRow,
+  LoanRateChangeRow,
+  LoanRepo,
+  LoanTermsRow,
   LoginAttemptRepo,
   LoginAttemptRow,
   OwnedAccount,
@@ -182,6 +186,9 @@ export interface MemoryState {
   payAnchors: PayAnchorRow[];
   forecastAssumptions: ForecastAssumptionRow[];
   forecastAssumptionMortgages: ForecastAssumptionMortgageRow[];
+  loanTerms: LoanTermsRow[];
+  loanRateChanges: LoanRateChangeRow[];
+  loanInterestEntries: LoanInterestEntryRow[];
   budgets: BudgetRow[];
   recurringSeries: RecurringSeriesRow[];
   goals: GoalRow[];
@@ -1231,6 +1238,11 @@ function accountRepo(working: MemoryState, check: () => void): AccountRepo {
         working.transactions.some((t) => t.accountId === accountId) ||
         working.balanceSnapshots.some((s) => s.accountId === accountId) ||
         working.reviewItems.some((r) => r.accountId === accountId) ||
+        working.loanTerms.some(
+          (t) => t.accountId === accountId || t.offsetAccountId === accountId,
+        ) ||
+        working.loanRateChanges.some((r) => r.accountId === accountId) ||
+        working.loanInterestEntries.some((e) => e.accountId === accountId) ||
         scopedOrigins.some((row) => working.origins.get(row.id) === accountId)
       ) {
         throw new Error("FOREIGN KEY constraint failed: account.id");
@@ -3415,6 +3427,69 @@ function forecastAssumptionRepo(working: MemoryState, check: () => void): Foreca
   };
 }
 
+function loansRepo(working: MemoryState, check: () => void): LoanRepo {
+  return {
+    findTerms(accountId: Id<"Account">) {
+      check();
+      return working.loanTerms.find((r) => r.accountId === accountId);
+    },
+    upsertTerms(row: LoanTermsRow) {
+      check();
+      const idx = working.loanTerms.findIndex((r) => r.accountId === row.accountId);
+      if (idx === -1) {
+        working.loanTerms.push(row);
+      } else {
+        working.loanTerms[idx] = row;
+      }
+    },
+    listRateChanges(accountId: Id<"Account">) {
+      check();
+      return working.loanRateChanges
+        .filter((r) => r.accountId === accountId)
+        .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+    },
+    findRateChange(accountId: Id<"Account">, effectiveFrom: string) {
+      check();
+      return working.loanRateChanges.find(
+        (r) => r.accountId === accountId && r.effectiveFrom === effectiveFrom,
+      );
+    },
+    insertRateChange(row: LoanRateChangeRow) {
+      check();
+      if (
+        working.loanRateChanges.some(
+          (r) => r.accountId === row.accountId && r.effectiveFrom === row.effectiveFrom,
+        )
+      ) {
+        throw new Error(
+          "UNIQUE constraint failed: loan_rate_change.account_id, loan_rate_change.effective_from",
+        );
+      }
+      working.loanRateChanges.push(row);
+    },
+    listInterestEntries(accountId: Id<"Account">) {
+      check();
+      return working.loanInterestEntries
+        .filter((r) => r.accountId === accountId)
+        .sort((a, b) => a.periodStart.localeCompare(b.periodStart));
+    },
+    deleteForAccount(accountId: Id<"Account">) {
+      check();
+      working.loanInterestEntries = working.loanInterestEntries.filter(
+        (r) => r.accountId !== accountId,
+      );
+      working.loanRateChanges = working.loanRateChanges.filter((r) => r.accountId !== accountId);
+      working.loanTerms = working.loanTerms.filter((r) => r.accountId !== accountId);
+    },
+    clearOffsetTo(accountId: Id<"Account">) {
+      check();
+      working.loanTerms = working.loanTerms.map((r) =>
+        r.offsetAccountId === accountId ? { ...r, offsetAccountId: null } : r,
+      );
+    },
+  };
+}
+
 function isBudgetVisibleMemory(viewer: Viewer, personId: Id<"Person"> | null): boolean {
   if (viewer.kind === "system") return true;
   if (personId === null) return true;
@@ -4146,6 +4221,9 @@ export function memoryUnitOfWork(
       payAnchors: [],
       forecastAssumptions: [],
       forecastAssumptionMortgages: [],
+      loanTerms: [],
+      loanRateChanges: [],
+      loanInterestEntries: [],
       budgets: [],
       recurringSeries: [],
       goals: [],
@@ -4205,6 +4283,9 @@ export function memoryUnitOfWork(
         payAnchors: [...uow.state.payAnchors],
         forecastAssumptions: [...uow.state.forecastAssumptions],
         forecastAssumptionMortgages: [...uow.state.forecastAssumptionMortgages],
+        loanTerms: [...uow.state.loanTerms],
+        loanRateChanges: [...uow.state.loanRateChanges],
+        loanInterestEntries: [...uow.state.loanInterestEntries],
         budgets: [...uow.state.budgets],
         recurringSeries: [...uow.state.recurringSeries],
         goals: [...uow.state.goals],
@@ -4264,6 +4345,7 @@ export function memoryUnitOfWork(
         suggestions: suggestionRepo(working, check),
         payAnchors: payAnchorRepo(working, check),
         forecastAssumptions: forecastAssumptionRepo(working, check),
+        loans: loansRepo(working, check),
         budgets: budgetRepo(working, check),
         recurringSeries: recurringSeriesRepo(working, check),
         goals: goalRepo(working, check),
@@ -4331,6 +4413,9 @@ export function memoryUnitOfWork(
         uow.state.payAnchors = working.payAnchors;
         uow.state.forecastAssumptions = working.forecastAssumptions;
         uow.state.forecastAssumptionMortgages = working.forecastAssumptionMortgages;
+        uow.state.loanTerms = working.loanTerms;
+        uow.state.loanRateChanges = working.loanRateChanges;
+        uow.state.loanInterestEntries = working.loanInterestEntries;
         uow.state.budgets = working.budgets;
         uow.state.recurringSeries = working.recurringSeries;
         uow.state.goals = working.goals;
@@ -4507,6 +4592,12 @@ export function memoryUnitOfWork(
           get: (viewer, personId) => forecastAssumptionRepo(uow.state, check).get(viewer, personId),
           listMortgages: (viewer, personId) =>
             forecastAssumptionRepo(uow.state, check).listMortgages(viewer, personId),
+        },
+        loans: {
+          findTerms: (accountId) => loansRepo(uow.state, check).findTerms(accountId),
+          listRateChanges: (accountId) => loansRepo(uow.state, check).listRateChanges(accountId),
+          listInterestEntries: (accountId) =>
+            loansRepo(uow.state, check).listInterestEntries(accountId),
         },
         budgets: {
           findById: (viewer, id) => budgetRepo(uow.state, check).findById(viewer, id),

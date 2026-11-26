@@ -27,6 +27,7 @@ const SCOPED_REPOS = [
   "suggestions",
   "payAnchors",
   "forecastAssumptions",
+  "loans",
   "budgets",
   "recurringSeries",
   "goals",
@@ -129,6 +130,20 @@ const VIEWERLESS: Readonly<Record<string, string>> = {
     "the person's own row; the use case enforces person scope (own person, or system viewer for the seed)",
   "ForecastAssumptionRepo.replaceMortgages":
     "the person's own selections; the use case checked every listed account with findVisible first",
+  "LoanRepo.findTerms": "reads an account's terms after the use case checked it with findVisible",
+  "LoanRepo.upsertTerms": "a write on a loan account the use case checked with findVisible first",
+  "LoanRepo.listRateChanges":
+    "reads an account's rate series after the use case checked it with findVisible",
+  "LoanRepo.findRateChange":
+    "reads one rate change of an account the use case checked with findVisible",
+  "LoanRepo.insertRateChange":
+    "a new row; the use case checked the account with findVisible and holds its terms",
+  "LoanRepo.listInterestEntries":
+    "reads an account's entered interest figures after the use case checked it with findVisible",
+  "LoanRepo.deleteForAccount":
+    "hard-deletes an account's own loan rows during the leave's account deletion (AD-18)",
+  "LoanRepo.clearOffsetTo":
+    "clears other loans' offset links to an account the leave deletes (the leave's cascade)",
   "BudgetRepository.insert": "a new budget; the use case enforces person or shared scope",
   "BudgetRepository.update": "the use case checked the budget through the viewer",
   "BudgetRepository.delete": "the use case checked the budget through the viewer",

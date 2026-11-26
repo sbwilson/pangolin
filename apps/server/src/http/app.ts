@@ -90,6 +90,7 @@ import {
   getHouseholdSettings,
   getLlmRequestPreview,
   getLlmSettings,
+  getLoanSchedule,
   getPayAnchor,
   getPayee,
   getPayeeAlias,
@@ -806,6 +807,34 @@ export function createApi(deps: ApiDeps) {
       const date = c.req.query("asOf") ?? deps.clock.today().toString();
       const balanceCents = balanceAsOf(ctx(c), { accountId, date });
       return c.json({ asOf: date, balanceCents }, 200);
+    })
+    .get("/api/accounts/:id/loan-schedule", (c) => {
+      // Story 14.1: the loan detail's facts, worked from the terms and rate series; a
+      // terms-free loan answers 200 with `schedule: null`. The month-by-month rows stay off
+      // the wire until the chart and table (story 14.3).
+      const { accountId, accountName, schedule } = getLoanSchedule(ctx(c), c.req.param("id"));
+      if (schedule === null) return c.json({ accountId, accountName, schedule: null }, 200);
+      return c.json(
+        {
+          accountId,
+          accountName,
+          schedule: {
+            terms: schedule.terms,
+            rateChanges: schedule.rateChanges,
+            currentRate: schedule.currentRate,
+            monthlyRepaymentCents: schedule.monthlyRepaymentCents,
+            stillOwedCents: schedule.stillOwedCents,
+            repaidPercent: schedule.repaidPercent,
+            interestStillToPayCents: schedule.interestStillToPayCents,
+            totalInterestCents: schedule.totalInterestCents,
+            monthsToPayoff: schedule.monthsToPayoff,
+            payoffDate: schedule.payoffDate,
+            nextDueDate: schedule.nextDueDate,
+            interestPaidCents: schedule.interestPaidCents,
+          },
+        },
+        200,
+      );
     })
     .get("/api/accounts/:id/snapshots", (c) => {
       const snapshots = listBalanceSnapshots(ctx(c), { accountId: c.req.param("id") });

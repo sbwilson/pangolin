@@ -89,6 +89,14 @@ export const institutionsAndAccounts: SeedModule = {
         INSTITUTION_KEYS.harbour,
         even,
       ),
+      // The story-14.1 tracer loan: the only seeded account with loan terms (home-loan module).
+      account(
+        ACCOUNT_KEYS.fortnightlyLoan,
+        "Fortnightly home loan",
+        "home_loan",
+        INSTITUTION_KEYS.harbour,
+        even,
+      ),
       account(
         ACCOUNT_KEYS.card,
         "Joint credit card",

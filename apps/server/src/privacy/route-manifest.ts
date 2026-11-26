@@ -430,6 +430,7 @@ export const MANIFEST: readonly ManifestEntry[] = [
     body: () => ({ isPrivate: false }),
   }),
   read("/api/accounts/:id/balance", { params: { id: "account" } }),
+  read("/api/accounts/:id/loan-schedule", { params: { id: "account" } }),
   read("/api/accounts/:id/snapshots", { params: { id: "account" } }),
   write("POST", "/api/accounts/:id/snapshots", {
     params: { id: "account" },

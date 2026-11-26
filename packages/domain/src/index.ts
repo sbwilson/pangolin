@@ -1,4 +1,5 @@
 export {
+  type MortgageRateChange,
   type MortgageSchedule,
   type MortgageScheduleInput,
   type MortgageScheduleRow,

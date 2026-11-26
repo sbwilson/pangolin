@@ -1389,6 +1389,101 @@ export interface ForecastAssumptionRepo {
   replaceMortgages(personId: Id<"Person">, rows: readonly ForecastAssumptionMortgageRow[]): void;
 }
 
+/** The repayment cadences a loan's terms may carry; the projection converts each to a monthly equivalent. */
+export const REPAYMENT_CADENCES = ["weekly", "fortnightly", "monthly"] as const;
+export type RepaymentCadence = (typeof REPAYMENT_CADENCES)[number];
+
+/** The loan types a loan's terms may carry. */
+export const LOAN_TYPES = [
+  "principal_and_interest",
+  "interest_only",
+  "line_of_credit",
+  "other",
+] as const;
+export type LoanType = (typeof LOAN_TYPES)[number];
+
+/** Where a period's interest figure came from. */
+export const LOAN_INTEREST_SOURCES = ["user", "statement"] as const;
+export type LoanInterestSource = (typeof LOAN_INTEREST_SOURCES)[number];
+
+/**
+ * `loan_terms`: one loan account's contract terms. There is no nominal-rate column — the
+ * starting rate is the loan's first `loan_rate_change` row (effective from `start_on`).
+ */
+export interface LoanTermsRow {
+  readonly accountId: Id<"Account">;
+  readonly lender: string;
+  readonly loanType: LoanType;
+  /** The amount borrowed, positive cents. */
+  readonly borrowedCents: number;
+  /** `YYYY-MM-DD`, the date of the first repayment. */
+  readonly startOn: string;
+  readonly termMonths: number;
+  /** The real per-period repayment for `repaymentCadence`, positive cents. */
+  readonly repaymentCents: number;
+  readonly repaymentCadence: RepaymentCadence;
+  /** The lender's comparison rate as a decimal-string percent; null when not recorded. */
+  readonly comparisonRate: string | null;
+  /** The contract's yearly additional-repayment cap in cents; null when unlimited/unrecorded. */
+  readonly yearlyExtraCapCents: number | null;
+  /** The linked offset account; null when the loan has none. */
+  readonly offsetAccountId: Id<"Account"> | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** `loan_rate_change`: one step of the loan's nominal rate over time. */
+export interface LoanRateChangeRow {
+  readonly id: Id<"LoanRateChange">;
+  readonly accountId: Id<"Account">;
+  /** `YYYY-MM-DD`. */
+  readonly effectiveFrom: string;
+  /** Annual rate as a decimal-string percent (`"6.175"` is 6.175% p.a., never a float, AD-13). */
+  readonly rate: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** `loan_interest_entry`: interest charged for one period, from a statement or typed in. */
+export interface LoanInterestEntryRow {
+  readonly id: Id<"LoanInterestEntry">;
+  readonly accountId: Id<"Account">;
+  readonly periodStart: string;
+  readonly periodEnd: string;
+  readonly interestCents: number;
+  readonly source: LoanInterestSource;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/**
+ * Loan rows, scoped by the account: every method names an account whose visibility the use
+ * case has already proven with `accounts.findVisible` (AD-3).
+ */
+export interface LoanRepo {
+  /** The account's terms, or undefined when none are recorded. */
+  findTerms(accountId: Id<"Account">): LoanTermsRow | undefined;
+  /** Inserts the terms, or replaces them wholesale when the account already has them. */
+  upsertTerms(row: LoanTermsRow): void;
+  /** The account's rate changes, oldest `effectiveFrom` first. */
+  listRateChanges(accountId: Id<"Account">): readonly LoanRateChangeRow[];
+  /** The rate change effective exactly on that day, or undefined. */
+  findRateChange(accountId: Id<"Account">, effectiveFrom: string): LoanRateChangeRow | undefined;
+  insertRateChange(row: LoanRateChangeRow): void;
+  /** The account's entered interest figures, oldest period first. */
+  listInterestEntries(accountId: Id<"Account">): readonly LoanInterestEntryRow[];
+  /**
+   * Remove the account's terms, rate changes and interest entries (an account deletion,
+   * which SQLite's uncascaded foreign keys otherwise refuse).
+   */
+  deleteForAccount(accountId: Id<"Account">): void;
+  /**
+   * Clear the `offsetAccountId` of every other loan linking to this account, so an account
+   * deletion is not held by a reference it never owned.
+   */
+  clearOffsetTo(accountId: Id<"Account">): void;
+}
+
 /** `budget`: category or group spending caps (AD-10, AD-22, CAP-4). */
 export interface BudgetRow {
   readonly id: Id<"Budget">;
@@ -2160,6 +2255,7 @@ export interface TxRepos {
   readonly suggestions: SuggestionRepo;
   readonly payAnchors: PayAnchorRepo;
   readonly forecastAssumptions: ForecastAssumptionRepo;
+  readonly loans: LoanRepo;
   readonly budgets: BudgetRepository;
   readonly recurringSeries: RecurringSeriesRepo;
   readonly goals: GoalRepo;
@@ -2255,6 +2351,7 @@ export interface ReadRepos {
     "findByPersonId" | "findHouseholdAnchor" | "listVisible"
   >;
   readonly forecastAssumptions: Pick<ForecastAssumptionRepo, "get" | "listMortgages">;
+  readonly loans: Pick<LoanRepo, "findTerms" | "listRateChanges" | "listInterestEntries">;
   readonly budgets: Pick<
     BudgetRepository,
     "findById" | "listVisible" | "calculateSpent" | "calculateHistoricalSpent"

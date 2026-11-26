@@ -16,6 +16,7 @@ import { freshnessLabel, isStale } from "../lib/freshness.ts";
 import { formatCents } from "../lib/money.ts";
 import { useSignedIn } from "../session.tsx";
 import { AccountSheet } from "./AccountSheet.tsx";
+import { LoanRepaid } from "./LoanSection.tsx";
 
 /** A small padlock for a private account (drawn inline: the CSP allows no image assets). */
 export function LockIcon() {
@@ -101,6 +102,7 @@ function AccountRow({
       {showsLock(account, me) ? <LockIcon /> : null}
       <div className="flex min-w-24 flex-col items-end">
         <Balance account={account} className="text-sm font-medium" />
+        <LoanRepaid account={account} />
         <Freshness account={account} today={today} />
       </div>
       <Button

@@ -72,7 +72,11 @@ describe("ledger-transactions", () => {
   });
 
   it("puts transactions in every account, with payees, categories, tags and notes", () => {
-    expect(new Set(txns.map((t) => t.account))).toEqual(new Set(Object.values(ACCOUNT_KEYS)));
+    // The story-14.1 tracer loan is schedule-only: it has terms, not ledger activity.
+    const ledgerAccounts = Object.values(ACCOUNT_KEYS).filter(
+      (k) => k !== ACCOUNT_KEYS.fortnightlyLoan,
+    );
+    expect(new Set(txns.map((t) => t.account))).toEqual(new Set(ledgerAccounts));
     expect(own.some((t) => t.payee !== undefined)).toBe(true);
     expect(own.some((t) => t.category !== undefined)).toBe(true);
     expect(own.some((t) => t.notes !== undefined)).toBe(true);
@@ -273,7 +277,11 @@ describe("perf profile", () => {
   it("produces exactly 50,000 transactions across the household's accounts", () => {
     expect(perfTxns).toHaveLength(50_000);
     const accountsInPerf = new Set(perfTxns.map((t) => (t as TransactionCreatedEvent).account));
-    expect(accountsInPerf).toEqual(new Set(Object.values(ACCOUNT_KEYS)));
+    // The tracer loan has no ledger activity in either profile.
+    const ledgerAccounts = Object.values(ACCOUNT_KEYS).filter(
+      (k) => k !== ACCOUNT_KEYS.fortnightlyLoan,
+    );
+    expect(accountsInPerf).toEqual(new Set(ledgerAccounts));
   });
 
   it("serialises identically on every run", () => {

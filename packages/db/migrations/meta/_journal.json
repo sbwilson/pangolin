@@ -232,6 +232,13 @@
       "when": 1794556776211,
       "tag": "0032_forecast_assumption_mortgage_terms",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1795727846236,
+      "tag": "0033_loan_tables",
+      "breakpoints": true
     }
   ]
 }

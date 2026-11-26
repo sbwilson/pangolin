@@ -190,6 +190,26 @@ export interface WorldGoalRule {
   readonly effectiveUntil: string | null;
   readonly source: "rule" | "shortfall_override";
 }
+/** A loan account's terms as the world holds them once `loan.terms.set` was applied. */
+export interface WorldLoanTerms {
+  readonly account: string;
+  readonly lender: string;
+  readonly loanType: string;
+  readonly borrowedCents: number;
+  readonly startOn: string;
+  readonly termMonths: number;
+  readonly repaymentCents: number;
+  readonly repaymentCadence: string;
+  readonly comparisonRate: string | null;
+  readonly yearlyExtraCapCents: number | null;
+  readonly offsetAccount: string | null;
+}
+/** One rate change of a loan, as the world holds it. */
+export interface WorldLoanRateChange {
+  readonly account: string;
+  readonly effectiveFrom: string;
+  readonly rate: string;
+}
 
 export type SeedProfile = "default" | "perf";
 
@@ -212,6 +232,8 @@ export interface World {
   readonly stages: readonly WorldStage[];
   readonly goals: readonly WorldGoal[];
   readonly goalRules: readonly WorldGoalRule[];
+  readonly loanTerms: readonly WorldLoanTerms[];
+  readonly loanRateChanges: readonly WorldLoanRateChange[];
   readonly merchants: readonly WorldMerchant[];
   readonly bills: readonly WorldBill[];
   /** @internal */
@@ -346,6 +368,48 @@ export interface GoalRuleCreatedEvent extends WorldGoalRule {
   readonly type: "goal-rule.created";
 }
 
+/**
+ * A loan account's contract terms. Applied through `loans.setLoanTerms`. The terms carry no
+ * nominal rate: the loan's first `loan.rate-change.created` row is its starting rate.
+ */
+export interface LoanTermsSetEvent {
+  readonly type: "loan.terms.set";
+  /** The key of the `home_loan` account. */
+  readonly account: string;
+  readonly lender: string;
+  /** One of `app`'s loan types, e.g. `principal_and_interest`. */
+  readonly loanType: string;
+  /** The amount borrowed, positive cents. */
+  readonly borrowedCents: number;
+  /** `YYYY-MM-DD`; the date of the first repayment. */
+  readonly startOn: string;
+  readonly termMonths: number;
+  /** The real per-period repayment for `repaymentCadence`, positive cents. */
+  readonly repaymentCents: number;
+  /** `weekly`, `fortnightly` or `monthly`. */
+  readonly repaymentCadence: string;
+  /** The lender's comparison rate as a decimal-string percent. */
+  readonly comparisonRate?: string | null;
+  /** The contract's yearly additional-repayment cap in cents. */
+  readonly yearlyExtraCapCents?: number | null;
+  /** The key of a linked `offset` account. */
+  readonly offsetAccount?: string | null;
+}
+
+/**
+ * One step of a loan's nominal rate over time; the first is the starting rate. Applied through
+ * `loans.addLoanRateChange`.
+ */
+export interface LoanRateChangeCreatedEvent {
+  readonly type: "loan.rate-change.created";
+  /** The key of the loan account, whose terms an earlier event set. */
+  readonly account: string;
+  /** `YYYY-MM-DD`, never before the loan's `startOn`. */
+  readonly effectiveFrom: string;
+  /** Annual rate as a decimal-string percent (`"6.175"` is 6.175% p.a.). */
+  readonly rate: string;
+}
+
 /** Everything a module may emit. Later epics add events here and to the server's loader. */
 export type SeedEvent =
   | PersonCreatedEvent
@@ -364,7 +428,9 @@ export type SeedEvent =
   | RecurringSeriesCreatedEvent
   | StageCreatedEvent
   | GoalCreatedEvent
-  | GoalRuleCreatedEvent;
+  | GoalRuleCreatedEvent
+  | LoanTermsSetEvent
+  | LoanRateChangeCreatedEvent;
 
 /** An event as it appears in the seed output: stamped with the module that emitted it. */
 export type EmittedEvent = SeedEvent & { readonly module: string };
@@ -391,6 +457,8 @@ export function emptyWorld(
     stages: [],
     goals: [],
     goalRules: [],
+    loanTerms: [],
+    loanRateChanges: [],
     merchants: [],
     bills: [],
     _known: emptySeedKnown(),
@@ -409,6 +477,7 @@ function knownOf(world: World): SeedKnown {
     known.accounts.set(account.key, {
       isPrivate: account.isPrivate,
       owners: account.owners.map((owner) => owner.person),
+      type: account.accountType,
     });
   }
   const ownerOf = (origin: string | null): string | null =>
@@ -432,6 +501,12 @@ function knownOf(world: World): SeedKnown {
   for (const s of world.stages) known.stages.add(s.key);
   for (const g of world.goals) known.goals.add(g.key);
   for (const gr of world.goalRules) known.goalRules.add(gr.key);
+  for (const terms of world.loanTerms) {
+    known.loanTerms.set(terms.account, { startOn: terms.startOn, rates: new Set() });
+  }
+  for (const change of world.loanRateChanges) {
+    known.loanTerms.get(change.account)?.rates.add(change.effectiveFrom);
+  }
   return known;
 }
 
@@ -450,6 +525,12 @@ function cloneKnown(k: SeedKnown): SeedKnown {
     stages: new Set(k.stages),
     goals: new Set(k.goals),
     goalRules: new Set(k.goalRules),
+    loanTerms: new Map(
+      [...k.loanTerms].map(([account, terms]) => [
+        account,
+        { startOn: terms.startOn, rates: new Set(terms.rates) },
+      ]),
+    ),
   };
 }
 
@@ -470,6 +551,8 @@ export function applyEvents(world: World, events: readonly SeedEvent[]): World {
   const stages = [...world.stages];
   const goals = [...world.goals];
   const goalRules = [...world.goalRules];
+  const loanTerms = [...world.loanTerms];
+  const loanRateChanges = [...world.loanRateChanges];
   const merchants = [...world.merchants];
   const bills = [...world.bills];
 
@@ -627,6 +710,28 @@ export function applyEvents(world: World, events: readonly SeedEvent[]): World {
           source: event.source ?? "rule",
         });
         break;
+      case "loan.terms.set":
+        loanTerms.push({
+          account: event.account,
+          lender: event.lender,
+          loanType: event.loanType,
+          borrowedCents: event.borrowedCents,
+          startOn: event.startOn,
+          termMonths: event.termMonths,
+          repaymentCents: event.repaymentCents,
+          repaymentCadence: event.repaymentCadence,
+          comparisonRate: event.comparisonRate ?? null,
+          yearlyExtraCapCents: event.yearlyExtraCapCents ?? null,
+          offsetAccount: event.offsetAccount ?? null,
+        });
+        break;
+      case "loan.rate-change.created":
+        loanRateChanges.push({
+          account: event.account,
+          effectiveFrom: event.effectiveFrom,
+          rate: event.rate,
+        });
+        break;
       case "balance.recorded":
       case "transaction.name-hidden":
       case "transfer.grouped":
@@ -651,6 +756,8 @@ export function applyEvents(world: World, events: readonly SeedEvent[]): World {
     stages,
     goals,
     goalRules,
+    loanTerms,
+    loanRateChanges,
     merchants,
     bills,
     _known: known,

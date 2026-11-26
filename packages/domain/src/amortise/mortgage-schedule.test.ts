@@ -3,7 +3,11 @@
 // figures hand-computed against the ticket's fixtures (cents).
 import { parseDate } from "@pangolin/shared/temporal";
 import { describe, expect, it } from "vitest";
-import { type MortgageScheduleInput, mortgageSchedule } from "./mortgage-schedule.ts";
+import {
+  type MortgageRateChange,
+  type MortgageScheduleInput,
+  mortgageSchedule,
+} from "./mortgage-schedule.ts";
 
 const d = parseDate;
 
@@ -207,6 +211,116 @@ describe("mortgageSchedule", () => {
     ];
     for (const [label, override] of badInputs) {
       expect(() => mortgageSchedule({ ...valid, ...override }), label).toThrow(RangeError);
+    }
+  });
+});
+
+describe("mortgageSchedule with a rate-change series", () => {
+  it("accrues each month at the rate in force that month", () => {
+    const result = mortgageSchedule({
+      principalCents: 100_000,
+      annualRatePercent: "12",
+      monthlyRepaymentCents: 35_000,
+      startDate: START,
+      rateChanges: [
+        { effectiveFrom: d("2026-01-15"), annualRatePercent: "12" },
+        { effectiveFrom: d("2026-03-15"), annualRatePercent: "24" },
+      ],
+    });
+    expect(
+      result.rows.map((r) => [r.month, r.date.toString(), r.interestCents, r.closingCents]),
+    ).toEqual([
+      [1, "2026-01-15", 1_000, 66_000], // 100000 × 12 ÷ 1200
+      [2, "2026-02-15", 660, 31_660], // 66000 × 12 ÷ 1200
+      [3, "2026-03-15", 633, 0], // 31660 × 24 ÷ 1200 = 633.2 → 633; final month clamps
+    ]);
+    expect(result.totalInterestCents).toBe(2_293);
+    expect(result.monthsToPayoff).toBe(3);
+  });
+
+  it("falls back to annualRatePercent before the first change", () => {
+    const result = mortgageSchedule({
+      principalCents: 100_000,
+      annualRatePercent: "6",
+      monthlyRepaymentCents: 20_000,
+      startDate: START,
+      rateChanges: [{ effectiveFrom: d("2026-04-15"), annualRatePercent: "12" }],
+    });
+    // Months 1–3 at 6%: 500, 80500 × 6 ÷ 1200 = 402.5 → 402 half-even, 60902 × 6 ÷ 1200 = 304.51 → 305.
+    // Months 4+ at 12%: 41207 × 12 ÷ 1200 = 412.07 → 412, 21619 × 12 ÷ 1200 = 216.19 → 216, 18.
+    expect(result.rows.map((r) => r.interestCents)).toEqual([500, 402, 305, 412, 216, 18]);
+    expect(result.totalInterestCents).toBe(1_853);
+    expect(result.monthsToPayoff).toBe(6);
+  });
+
+  it("a one-row series is the single fixed rate: identical rows to omitting it", () => {
+    const base = {
+      principalCents: 100_000,
+      annualRatePercent: "12",
+      monthlyRepaymentCents: 35_000,
+      offsetCents: 10_000,
+      startDate: START,
+    };
+    const withSeries = mortgageSchedule({
+      ...base,
+      rateChanges: [{ effectiveFrom: START, annualRatePercent: "12" }],
+    });
+    const withoutSeries = mortgageSchedule(base);
+    expect(withSeries).toEqual(withoutSeries);
+  });
+
+  it("nets the offset against the balance under the in-force rate", () => {
+    const result = mortgageSchedule({
+      principalCents: 100_000,
+      annualRatePercent: "6",
+      monthlyRepaymentCents: 35_000,
+      offsetCents: 40_000,
+      startDate: START,
+      rateChanges: [
+        { effectiveFrom: START, annualRatePercent: "6" },
+        { effectiveFrom: d("2026-02-15"), annualRatePercent: "12" },
+      ],
+    });
+    // 60000 × 6 ÷ 1200 = 300; (65300 − 40000) × 12 ÷ 1200 = 253; offset covers the rest → 0.
+    expect(result.rows.map((r) => r.interestCents)).toEqual([300, 253, 0]);
+    expect(result.rows.map((r) => r.closingCents)).toEqual([65_300, 30_553, 0]);
+  });
+
+  it("refuses a bad series: empty, not ascending, before the start, or with a bad rate", () => {
+    const base = {
+      principalCents: 100_000,
+      annualRatePercent: "12",
+      monthlyRepaymentCents: 35_000,
+      startDate: START,
+    };
+    const badSeries: ReadonlyArray<readonly [string, readonly MortgageRateChange[]]> = [
+      ["empty series", []],
+      [
+        "descending",
+        [
+          { effectiveFrom: d("2026-03-15"), annualRatePercent: "6" },
+          { effectiveFrom: d("2026-02-15"), annualRatePercent: "7" },
+        ],
+      ],
+      [
+        "equal dates",
+        [
+          { effectiveFrom: d("2026-02-15"), annualRatePercent: "6" },
+          { effectiveFrom: d("2026-02-15"), annualRatePercent: "7" },
+        ],
+      ],
+      [
+        "change before the start",
+        [
+          { effectiveFrom: d("2025-12-15"), annualRatePercent: "6" },
+          { effectiveFrom: d("2026-02-15"), annualRatePercent: "7" },
+        ],
+      ],
+      ["bad rate string", [{ effectiveFrom: START, annualRatePercent: "six" }]],
+      ["negative rate", [{ effectiveFrom: START, annualRatePercent: "-6" }]],
+    ];
+    for (const [label, rateChanges] of badSeries) {
+      expect(() => mortgageSchedule({ ...base, rateChanges }), label).toThrow(RangeError);
     }
   });
 });

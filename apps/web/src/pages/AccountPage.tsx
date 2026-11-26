@@ -7,6 +7,7 @@ import { localDay } from "../lib/date-range.ts";
 import { validateTransactionsSearch } from "../routes/search.ts";
 import { useSignedIn } from "../session.tsx";
 import { Balance, Freshness, LockIcon } from "./AccountsPage.tsx";
+import { LoanSection } from "./LoanSection.tsx";
 import { TransactionList } from "./TransactionList.tsx";
 
 /** One account: its balance and freshness, and only its own transactions in the date range. */
@@ -60,6 +61,7 @@ export function AccountPage() {
           <Freshness account={data} today={today} />
         </p>
       </div>
+      {data.type === "home_loan" ? <LoanSection account={data} me={me} today={today} /> : null}
       <div className="mt-4">
         <TransactionList
           key={id}

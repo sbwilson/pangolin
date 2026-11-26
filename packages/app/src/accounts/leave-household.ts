@@ -291,6 +291,10 @@ function deleteAccountRows(
       throw new Error(`Transfer group ${groupId} vanished during an account's deletion`);
     }
   }
+  // Loan rows point at the account without cascade: its own terms, rate series and interest
+  // entries go first, and any other loan's offset link to it is cleared (AD-18 deletion).
+  tx.loans.clearOffsetTo(accountId);
+  tx.loans.deleteForAccount(accountId);
   tx.accounts.deleteRows(accountId);
   tx.audit.deleteForAccount(accountId);
 }

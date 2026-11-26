@@ -20,6 +20,7 @@ vi.mock("../api.ts", async (importOriginal) => ({
   listAccounts: vi.fn(),
   fetchInstitutions: vi.fn(),
   fetchAccountBalance: vi.fn(),
+  fetchLoanSchedule: vi.fn(),
   createAccount: vi.fn(),
   updateAccount: vi.fn(),
   setAccountPrivacy: vi.fn(),
@@ -30,6 +31,12 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(api.fetchInstitutions).mockResolvedValue([{ id: "i1", name: "Harbour Bank" }]);
   vi.mocked(api.fetchAccountBalance).mockResolvedValue(123_456);
+  // Loans default to "no terms yet": the "% repaid" caption only shows where terms exist.
+  vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
+    accountId: "a4",
+    accountName: "Mortgage",
+    schedule: null,
+  });
 });
 
 const me: Me = {
@@ -439,5 +446,58 @@ describe("AccountsPage", () => {
       isSavings: false,
       lowBalanceThresholdCents: 20_000,
     });
+  });
+
+  it("shows the '% repaid' caption only where a loan has terms", async () => {
+    vi.mocked(api.listAccounts).mockResolvedValue([
+      account({ id: "a4", name: "Fortnightly home loan", type: "home_loan" }),
+      account({ id: "a7", name: "Joint home loan", type: "home_loan" }),
+      account({ id: "a2", name: "Rainy day", type: "savings" }),
+    ]);
+    vi.mocked(api.fetchLoanSchedule).mockImplementation(async (id) =>
+      id === "a4"
+        ? {
+            accountId: id,
+            accountName: "Fortnightly home loan",
+            schedule: {
+              terms: {
+                accountId: id,
+                lender: "Harbour Bank",
+                loanType: "principal_and_interest",
+                borrowedCents: 60_000_000,
+                startOn: "2026-01-15",
+                termMonths: 360,
+                repaymentCents: 200_000,
+                repaymentCadence: "fortnightly",
+                comparisonRate: "6.42",
+                yearlyExtraCapCents: null,
+                offsetAccountId: null,
+              },
+              rateChanges: [{ effectiveFrom: "2026-01-15", rate: "6" }],
+              currentRate: "6",
+              monthlyRepaymentCents: 433_333,
+              stillOwedCents: 59_077_213,
+              repaidPercent: 2,
+              interestStillToPayCents: 48_508_468,
+              totalInterestCents: 50_619_012,
+              monthsToPayoff: 256,
+              payoffDate: "2047-04-15",
+              nextDueDate: "2026-07-16",
+              interestPaidCents: null,
+            },
+          }
+        : { accountId: id, accountName: "Joint home loan", schedule: null },
+    );
+    renderPage();
+    const seeded = (await screen.findByRole("link", { name: "Fortnightly home loan" })).closest(
+      "li",
+    ) as HTMLElement;
+    expect(await within(seeded).findByText("2% repaid of $600,000.00")).toBeTruthy();
+    const bare = (await screen.findByRole("link", { name: "Joint home loan" })).closest(
+      "li",
+    ) as HTMLElement;
+    expect(within(bare).queryByText(/repaid/)).toBeNull();
+    // Non-loan rows never ask for a schedule.
+    expect(api.fetchLoanSchedule).not.toHaveBeenCalledWith("a2");
   });
 });
