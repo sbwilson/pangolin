@@ -3,7 +3,7 @@ title: '14.1: Loan tables, rate-change amortise, and a Loan detail from a seed'
 type: 'feature'
 ticket: '1'
 created: '2026-11-27'
-status: 'built'
+status: done
 baseline_revision: '744abbf8b1428edbb709222e37e721b8af5faaf2'
 route: 'full'
 route_source: 'auto'
