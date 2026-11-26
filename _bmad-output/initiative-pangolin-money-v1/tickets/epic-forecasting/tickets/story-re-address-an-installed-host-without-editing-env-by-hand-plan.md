@@ -3,7 +3,7 @@ title: 'Re-address an installed host without editing .env by hand'
 type: 'feature'
 ticket: '15'
 created: '2026-11-17'
-status: 'built'
+status: done
 baseline_revision: '30d265497a0e6d2856427584f729e6c7a98dc661'
 route: 'full'
 route_source: 'auto'

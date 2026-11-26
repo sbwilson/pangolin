@@ -3,7 +3,7 @@ title: 'Stored DNS resolvers outrank a changed resolv.conf with no warning'
 type: 'bugfix'
 ticket: '14'
 created: '2026-11-17'
-status: 'built'
+status: done
 baseline_revision: 'b8b07aa5930aa7bccc31316150705a63a0f13e87'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: 'Release driver: --resume so a mid-release crash finishes by machine, not
 type: 'feature'
 ticket: '16'
 created: '2026-11-22'
-status: 'built'
+status: done
 baseline_revision: 'b7d779f597c2460da74c2f23b45f508ffd25f177'
 route: 'full'
 route_source: 'auto'
