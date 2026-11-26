@@ -123,7 +123,7 @@ function writeFixture(categoryId: string): void {
   writeFileSync(fixturePath, `${JSON.stringify(fixture, null, 2)}\n`);
 }
 
-async function setupProvider(page: Page): Promise<string> {
+async function setupProvider(page: Page): Promise<void> {
   const created = await page.evaluate(
     async ([baseUrl, m]) => {
       const res = await fetch("/api/llm/providers", {
@@ -142,6 +142,9 @@ async function setupProvider(page: Page): Promise<string> {
     [llmBase, model],
   );
   expect(created.status).toBe(201);
+  // Capture the id as soon as the row exists: if the assign below fails, the teardown still
+  // gets its chance to delete the row.
+  createdProviderId = created.id;
   const assigned = await page.evaluate(
     async ([providerId]) =>
       (
@@ -154,7 +157,6 @@ async function setupProvider(page: Page): Promise<string> {
     [created.id],
   );
   expect(assigned).toBe(200);
-  return created.id;
 }
 
 /** Import a three-row statement through the popover, exactly as a person would. */
@@ -195,7 +197,7 @@ test.afterAll(async ({ browser }) => {
   // is long closed by now: sign in fresh, the idiom axe.spec's ensureLlmProvider uses. Unassign
   // through the documented path first, then delete the row (deleteLlmProvider would also
   // cascade the assignment). Later specs are safe: axe's ensureLlmProvider creates its own row
-  // when the household has none, and pdf-import/import arrange their own providers.
+  // when the household has none, and pdf-import arranges its own provider.
   const context = await browser.newContext();
   try {
     const page = await context.newPage();
@@ -210,11 +212,13 @@ test.afterAll(async ({ browser }) => {
           })
         ).status,
     );
-    expect(unassigned).toBe(200);
     const deleted = await page.evaluate(
       async ([id]) => (await fetch(`/api/llm/providers/${id}`, { method: "DELETE" })).status,
       [providerId],
     );
+    // Assert only after both writes ran: a failed unassign must not skip the delete, whose
+    // cascade would still have cleared the assignment.
+    expect(unassigned).toBe(200);
     expect(deleted).toBe(200);
   } finally {
     await context.close();
@@ -231,7 +235,7 @@ test("categorises imported rows and bulk-accepts them from the review inbox", as
   const accountId = await createAccount(page, name);
   const categoryId = await someCategory(page);
   writeFixture(categoryId);
-  createdProviderId = await setupProvider(page);
+  await setupProvider(page);
 
   await importStatement(page, name);
   expect(await reviewCount(page)).toBe(openBefore + 3);
