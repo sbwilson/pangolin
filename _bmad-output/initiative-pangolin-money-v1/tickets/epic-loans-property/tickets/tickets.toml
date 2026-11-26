@@ -1,0 +1,158 @@
+# tickets.toml — epic-loans-property
+# Table order is build order; id is permanent and never reused.
+
+[[entry]]
+id = 1
+type = "story"
+title = "Tracer bullet: loan tables, rate-change amortise, and a Loan detail from a seed"
+description = "Creates the loan_terms, loan_rate_change, and loan_interest_entry tables scoped per AD-3 and written through the service layer with audit rows (AD-1), extends packages/domain/src/amortise from its single fixed rate with a rate-change series while keeping projectNetWorth green, reads a loan's schedule through a read-only use case and GET API, and renders the /accounts/:id loan view — header line, repayment progress, and the four KPI tiles with the \"Estimate: worked out from the rate and term.\" caption — for a hand-checked seeded loan, with the \"% repaid\" caption on the Accounts › Loans row."
+verify = "The seeded loan's payoff date and balance curve match a hand amortisation and the rate-change schedule is pinned by unit tests, while the forecast's existing amortise tests still pass."
+covers = ["LP-1", "LP-2"]
+after = ["8.3", "2.4", "2.8"]
+hitl = false
+risk = "high"
+unknown = "loan_terms.repayment_cadence allows weekly and fortnightly while domain/amortise is monthly; the working assumption is a monthly schedule with the cadence converted, until the seeded terms say otherwise."
+references = ["amortise consumer — packages/domain/src/planning/forecast-networth.ts, which must keep passing"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Interest entered from a statement corrects the schedule"
+description = "Adds the loan_interest_entry use case and API with the Loan detail \"+ Add from a statement\" period-and-amount form, corrects the estimated schedule from the entered interest, and shows interest paid and the principal/interest split only for periods with an entry."
+verify = "Entering one statement quarter's interest redraws the schedule and the tiles, and a period without an entry shows interest as missing, never estimated."
+covers = ["LP-1", "LP-4"]
+after = [1]
+hitl = false
+risk = "medium"
+unknown = "Statement periods arrive as quarters or months and may not align with one another; the split bars group by entered period."
+
+[[entry]]
+id = 3
+type = "story"
+title = "Balance over time and where repayments went"
+description = "Draws the balance-over-time chart with its Actual, Projected, and With-extras lines, Today marker, and payoff dates plus View as table, and the stacked principal-and-interest bars that stay blank for periods without entered interest."
+verify = "The seeded loan draws all three legend lines and a table view that matches the chart, and bars appear only on quarters with entered interest."
+covers = ["LP-2"]
+after = [1, 2]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 4
+type = "story"
+title = "What-if extras and offset, capped"
+description = "Adds the Loan detail \"What if I pay extra?\" panel — extra per period, one-off with date, capped at yearly_extra_cap_cents with the used-this-financial-year caption — and the offset slider, each answering with paid-off date and interest saved, neither persisted."
+verify = "A given extra repayment and a larger offset balance each reproduce a hand amortisation's interest saving and term cut, and an over-cap input is capped with its caption."
+covers = ["LP-3"]
+# order: after 3 — both extend domain/amortise and the loan view in AccountPage.tsx and app.ts
+after = [3]
+hitl = false
+risk = "medium"
+unknown = "The cap counter counts this what-if session's inputs within the current financial year only; nothing is persisted (D6)."
+
+[[entry]]
+id = 5
+type = "story"
+title = "Add loan by hand"
+description = "Adds the Accounts \"+ Add loan by hand\" sheet — name, lender, type, rate, term, start, balance, ownership split — creating the home_loan account with its loan_terms and first loan_rate_change row, then opening its Loan detail."
+verify = "A hand-added loan shows in Accounts › Loans with \"% repaid\" and the schedule its terms imply."
+covers = ["LP-5"]
+# order: after 4 — the create route lands in app.ts behind the other loan routes
+after = [4]
+hitl = false
+risk = "low"
+
+[[entry]]
+id = 6
+type = "story"
+title = "Rate-change proposals from set-aside rows"
+description = "Wires the loan rate-change target into row_interpret beside the transaction proposals, so a confirmed set-aside rate-change row writes a loan_rate_change the loan schedule redraws, and shows the Loan detail pending line pointing at Needs review."
+verify = "A set-aside \"rate change to 5.99%\" row proposes the change, and confirming it adds the rate-change row and redraws the schedule."
+covers = ["LP-1"]
+# order: after 5 — the pending line edits AccountPage.tsx and its confirm route joins the other loan routes in app.ts
+after = [5, "5.6"]
+hitl = false
+risk = "medium"
+references = ["row_interpret — packages/app/src/imports/row-interpret-request.ts and confirmSetAsideProposal in packages/app/src/imports/set-aside.ts"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Property table and links"
+description = "Creates the property table, adds the foreign key on split.property_id and lifts the setSplits refusal in place since 2.16, scopes a property to the most restrictive of its value and loan accounts per AD-3, and seeds an investment property whose value account, loan account, rent and cost splits the next entries read."
+verify = "A split can link a property, and the seeded property reads back with its value account, loan account, and owner shares."
+covers = ["LP-6"]
+# order: after 6 — schema, unit-of-work ports, and seed world are shared with the loan lane, so the lanes run one at a time
+after = ["2.16", 6]
+hitl = false
+risk = "medium"
+references = ["refusal to lift — the propertyId guard in packages/app/src/ledger/set-splits.ts and its test in packages/app/src/ledger/splits.test.ts"]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Property figures: net cash, LVR, gearing"
+description = "Queries a property's monthly and July–June financial-year rent and running costs against loan_interest_entry so net cash is rent − entered interest − costs with principal apart as out of pocket, months without entered interest read missing, LVR is loan balance ÷ latest valuation, and the gearing label follows last FY's net cash, reckoned in step with the report categories and the net-worth queries epic-spending-insight ships."
+verify = "The seeded property's net cash this FY to date, last FY, LVR, and gearing label match hand-computed figures, and a month without entered interest reads missing."
+covers = ["LP-7", "LP-8"]
+after = [7, "4.2", "4.8"]
+hitl = false
+risk = "medium"
+references = ["report queries — packages/app/src/reports/ (net worth and its cost categories), the pattern entry 8 follows"]
+
+[[entry]]
+id = 9
+type = "story"
+title = "Properties card and Property detail"
+description = "Replaces the Accounts Properties placeholder with the card, and renders the /accounts/:id property view — header line, value/equity/net-cash tiles, rent-in-costs-out chart, gearing card, per-FY table, Value and loan card with Update value, the principal out-of-pocket caption, the missing-valuation \"Add a valuation to count this property.\" state, and drill-down links — with money for the whole property and a \"Your share (X%)\" line for part-owners, plus the ownership cards on both Property detail (\"Who owns it\") and Loan detail (\"Who owns this loan\", reusing the existing owner-change service) and the Loan detail \"The property behind it\" card with its View property link."
+verify = "The seeded property shows the mockup's card and detail from seed data, a part-owner sees the share line where a non-owner sees whole-property figures only, the ownership cards edit shares within their existing rules, and the loan and property cross-link."
+covers = ["LP-6", "LP-7", "LP-8", "LP-9"]
+after = [8]
+hitl = false
+risk = "medium"
+unknown = "Update value writes a balance snapshot to the value account; the builder should reuse the existing account-balance write rather than add one."
+
+[[entry]]
+id = 10
+type = "story"
+title = "Privacy suite: loans and properties"
+description = "Makes the loan and property routes enforced entries in the server-side privacy suite, with paired worlds proving a private value or loan account hides the property from the partner as NotFound, redact() dropping property_id from splits the viewer may not see, and ownership never moving when a loan account transfers between the partners."
+verify = "The paired-world suite passes on every loan and property route, and its manifest check fails if a new route skips the suite."
+covers = ["LP-9"]
+after = [2, 3, 4, 5, 6, 9]
+hitl = false
+risk = "medium"
+references = ["privacy suite — apps/server/src/privacy/route-manifest.ts and privacy-scenarios.ts"]
+
+[[entry]]
+id = 11
+type = "story"
+title = "Refactor sweep"
+description = "Cleans up code hygiene across the epic, worked from the build records and the review findings deferred during it."
+verify = "Lint, typecheck, and unit tests pass, and each deferred finding is resolved or recorded."
+covers = []
+after = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+hitl = false
+risk = "low"
+
+[[entry]]
+id = 12
+type = "story"
+title = "End-to-end loans and property journey"
+description = "Adds the Playwright journey through adding a loan, entering statement interest, trying the extras what-if, and reading the seeded property's net cash and gearing, with axe checks on the accounts, loan, and property views."
+verify = "e2e and axe pass on CI for the loan and property routes."
+covers = ["LP-2", "LP-8"]
+after = [11]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 13
+type = "story"
+title = "Release and deploy"
+description = "Deploys the epic to the home server with pangolin upgrade and cuts the release tag."
+verify = "CI (lint, types, unit, migration, Playwright, axe on its routes) is green on the release tag, and Loan detail and Property detail work on the home server."
+covers = []
+after = [12]
+hitl = true
+risk = "medium"
