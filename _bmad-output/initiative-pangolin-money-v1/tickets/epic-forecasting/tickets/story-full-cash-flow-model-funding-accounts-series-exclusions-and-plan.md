@@ -3,7 +3,7 @@ title: 'Full cash flow model: funding accounts, series exclusions, and goal allo
 type: 'feature'
 ticket: '2'
 created: '2026-11-11'
-status: 'built'
+status: done
 baseline_revision: '755f83cc3d69bd5e22584dcb1856d11ddc0a22d3'
 route: 'full'
 route_source: 'auto'

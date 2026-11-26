@@ -3,7 +3,7 @@ title: 'Reverse proxy host list in install and firewall'
 type: 'feature'
 ticket: '13'
 created: '2026-11-16'
-status: 'built'
+status: done
 baseline_revision: '9d81cdacd06d47d408cdd64a715b6233b0f9a223'
 route: 'full'
 route_source: 'auto'

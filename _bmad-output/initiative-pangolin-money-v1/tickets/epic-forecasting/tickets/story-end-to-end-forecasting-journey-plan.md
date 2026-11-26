@@ -3,7 +3,7 @@ title: 'End-to-end forecasting journey'
 type: 'feature'
 ticket: '11'
 created: '2026-11-15'
-status: 'built'
+status: done
 baseline_revision: 'd7a8fcd623e6d48ae7cbc5057e80c768cfdb03df'
 route: 'full'
 route_source: 'auto'

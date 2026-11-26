@@ -3,7 +3,7 @@ title: 'domain/amortise: mortgage schedule with offset'
 type: 'feature'
 ticket: '3'
 created: '2026-11-11'
-status: 'built'
+status: done
 baseline_revision: 'e681ddcf36913c5ae76ac003dd446d6283e4464d'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: 'Not-enough-data and all-clear forecast states'
 type: 'feature'
 ticket: '9'
 created: '2026-11-14'
-status: 'built'
+status: done
 baseline_revision: 'ad466b300bc1bea5f7cbd6ffb85373364f7365ca'
 route: 'full'
 route_source: 'auto'

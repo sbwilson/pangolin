@@ -3,7 +3,7 @@ title: 'Net-worth view: segmented control, projection lines, and year horizons'
 type: 'feature'
 ticket: '6'
 created: '2026-11-13'
-status: 'built'
+status: done
 baseline_revision: '7f2091e2fb45cad7fc9de156a6323a5979419474'
 route: 'full'
 route_source: 'auto'

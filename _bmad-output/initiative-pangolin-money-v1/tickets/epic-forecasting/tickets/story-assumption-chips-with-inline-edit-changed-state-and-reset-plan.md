@@ -3,7 +3,7 @@ title: 'Assumption chips with inline edit, changed state, and reset'
 type: 'feature'
 ticket: '7'
 created: '2026-11-14'
-status: 'built'
+status: done
 baseline_revision: 'ac7805f6db614eff61b5ab26c03e7146e47ac516'
 route: 'full'
 route_source: 'auto'

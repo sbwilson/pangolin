@@ -3,7 +3,7 @@ title: 'Forecast assumption storage and API'
 type: 'feature'
 ticket: '4'
 created: '2026-11-13'
-status: 'built'
+status: done
 baseline_revision: 'e0a25c9a003840aa47d4805a75ae4e4ded9adf4d'
 route: 'full'
 route_source: 'auto'

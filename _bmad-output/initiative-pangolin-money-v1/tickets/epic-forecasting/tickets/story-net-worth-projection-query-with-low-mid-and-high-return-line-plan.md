@@ -3,7 +3,7 @@ title: 'Net-worth projection query with low, mid, and high return lines'
 type: 'feature'
 ticket: '5'
 created: '2026-11-13'
-status: 'built'
+status: done
 baseline_revision: '1938237cbe820b28ab3d0935d1040910ef7d4d13'
 route: 'full'
 route_source: 'auto'

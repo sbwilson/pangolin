@@ -3,7 +3,7 @@ title: 'Editable per-account low-balance thresholds'
 type: 'feature'
 ticket: '8'
 created: '2026-11-14'
-status: 'built'
+status: done
 baseline_revision: '60236f9fbe46a92c22df32fbe4db0e3b77b72a04'
 route: 'full'
 route_source: 'auto'

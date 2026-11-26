@@ -3,7 +3,7 @@ title: 'Tracer bullet: /planning/forecast cash flow projection with low-balance 
 type: 'feature'
 ticket: '1'
 created: '2026-11-11'
-status: 'built'
+status: done
 baseline_revision: '7e5325ece30c6cf3e32bd6c9f8050789f3e0ff4d'
 route: 'full'
 route_source: 'auto'
