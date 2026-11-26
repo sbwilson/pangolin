@@ -1,37 +1,105 @@
-- source_plan: `_bmad-output/initiative-pangolin-money-v1/tickets/epic-llm-categorisation-pdf/tickets/story-pdf-statement-upload-encrypted-attachment-storage-and-visual-plan.md`
-  summary: `pnpm lint` fails at baseline 240d5fb with 5 biome errors (format in `apps/web/src/pages/ReviewPage.test.tsx` and `packages/app/src/imports/set-aside.test.ts`; organizeImports in `packages/app/src/classify/llm-provider-use-cases.ts`, `packages/app/src/imports/set-aside.test.ts`, `packages/importers/src/index.ts`) that no ticket owns.
-  evidence: Verified on the baseline commit itself (`biome check` on a worktree at 240d5fb reports the errors — 7 there, 5 remain after story 5.8's own edits); story 5.8 touches none of these files and every file in its diff is biome-clean. All are auto-fixable (`biome check --write`), but fixing them adds four unrelated files to an unrelated ticket's diff.
-- source_plan: `_bmad-output/initiative-pangolin-money-v1/tickets/epic-llm-categorisation-pdf/tickets/story-merchant-domain-extraction-local-logo-proxy-and-privacy-guar-plan.md`
-  summary: The `classify/domain-link.ts` listener honors `source: "import"` for domain-link + logo-enqueue, but `SPLIT_SOURCES` (`packages/app/src/ports/unit-of-work.ts:407`) has no `"import"` member, so no production write can reach that branch; only a typed-cast direct-listener test covers it. When the import-confirmation flow starts writing through `setSplitField` with an `import` source, land a real end-to-end accept test (link + enqueue) and drop the cast.
-  evidence: Loop-1 review finding 8 (plan Review Triage Log): `setSplitField` validates `source: z.enum(SPLIT_SOURCES)`; `imports/pdf-review.ts` never writes payees via setSplitField; `domain-link.test.ts:324` casts `source: "import" as unknown as SplitSource`. Suite green 2026-10-28 (186 files / 2712 passed).
-- source_plan: `_bmad-output/initiative-pangolin-money-v1/tickets/epic-llm-categorisation-pdf/tickets/story-milestone-m2-gate-verification-end-to-end-journey-and-releas-plan.md`
-  summary: `e2e/categorise.spec.ts` deletes its mock-llm fixture in `afterAll` but leaves its provider row and the `categorise` purpose assignment in the e2e database. Add teardown (DELETE the provider; `PUT /api/llm/purposes/categorise` with `providerId: null` clears the assignment, llm-provider-use-cases.ts:342) once the accounts/axe projects stop sharing mutable provider state.
-  evidence: Quick-lens review finding 7 (plan Review Triage Log). Left deliberately for this release: the axe project's memoized `ensureLlmProvider` reads the same stack-wide provider state, and clearing it mid-suite risks cross-project flakes; the compose e2e DB is disposable.
-- source_plan: `_bmad-output/initiative-pangolin-money-v1/tickets/epic-forecasting/tickets/story-tracer-bullet-planning-forecast-cash-flow-projection-with-lo-plan.md`
-  summary: Entry 8.2 must reconcile recorded vs projected same-day movements — the walk opens at `balanceAsOf(today)` (already includes today's recorded transactions) and adds projected movements dated today on top, so a same-day recorded pay/bill double-counts the first chart point.
-  evidence: Loop-1 review triage #1 (plan Review Triage Log); human decision 2026-11-11 accepted the behavior for the tracer (self-corrects next day) and assigned reconciliation to the full cash-flow model. Verified `balanceAsOf` = snapshot + transactions through the date (`packages/app/src/accounts/balance.ts:96`).
-  resolution: RESOLVED 2026-11-15 by ticket 8.2 — commit e63edca77d069543b4dceb300efb90e3502fa97a ("feat(forecast): funding accounts, series-covered exclusions, allocation debits, day-0 exact"; its body ends day-0 double counting — day 0 carries `balanceAsOf(today)`, projections run from tomorrow) plus migration 0030; `apps/server/src/http/forecast-seed.test.ts` walks every projected point against the seed's day-0-plus-deltas mirror.
-- source_plan: `_bmad-output/initiative-pangolin-money-v1/tickets/epic-forecasting/tickets/story-tracer-bullet-planning-forecast-cash-flow-projection-with-lo-plan.md`
-  summary: Shared-budget household scoping — deposits project only from the viewer's own pay anchors while a shared budget is charged to the household anchor's deposit account (possibly the partner's), an asymmetry that can overstate dips; funding-account rules belong to entry 8.2.
-  evidence: Loop-1 review triage #2 (plan Review Triage Log, low). `packages/db/src/repositories/pay-anchor.ts` `listVisible` filters to `viewer.personId`; the behavior matches AD-25's default rule and the intent decomposition assigns funding-account rules to entry 8.2.
-  resolution: RESOLVED 2026-11-15 by ticket 8.2 — commit e63edca77d069543b4dceb300efb90e3502fa97a landed the assigned funding-account rules (migration 0030_budget_funding_account.sql; each budget charges a `fundingAccountId` validated via `findVisible`), and the walk projects movements only into accounts visible to the viewer, so a shared budget no longer silently overstates a partner's dips.
-- source_plan: `_bmad-output/initiative-pangolin-money-v1/tickets/epic-forecasting/tickets/story-tracer-bullet-planning-forecast-cash-flow-projection-with-lo-plan.md`
-  summary: `_bmad-output/initiative-pangolin-money-v1/tickets/epic-llm-categorisation-pdf/tickets/story-merchant-domain-extraction-local-logo-proxy-and-privacy-guar-plan.md` carries frontmatter `ticket: 9` alongside `signature: '5.9::…'` — the id and the signature's entry disagree; the board owner should reconcile them.
-  evidence: Loop-1 review triage #6 (plan Review Triage Log, low). Pre-existing board bookkeeping unrelated to the forecast change; not produced by this build.
-  resolution: RESOLVED 2026-11-15 by the ticket-10 sweep — commit f2e1895c873feecec309cb2e4151ebc7c5d7cdec corrected the merchant plan's frontmatter `epic: 11` to `epic: 5` (`tickets.toml` lists epic-llm-categorisation-pdf as id 5; the plan's `ticket: 9` and `signature: '5.9::…'` already agree and stay as they were). No tool reads the `epic:` key — tickets.py reads tickets.toml.
-- source_plan: `_bmad-output/initiative-pangolin-money-v1/tickets/epic-forecasting/tickets/story-assumption-chips-with-inline-edit-changed-state-and-reset-plan.md`
-  summary: `packages/db/src/migrate.test.ts` hardcodes the migration list ending at `0031_forecast_assumption` while `0032_forecast_assumption_mortgage_terms.sql` (added in commit 7f2091e, ticket 8.5) exists, so the full-suite test fails on any tree from `7f2091e` onward — a one-line list addition fixes it.
-  evidence: Reproduced at baseline ac7805f during ticket 8.7's step-03 audit (`pnpm vitest run packages/db/src/migrate.test.ts` → 1 failed | 34 passed); pre-existing, and 8.7's plan forbids touching `packages/db`.
-  resolution: RESOLVED 2026-11-14 — added `0032_forecast_assumption_mortgage_terms` to the list in commit 60236f9 (human instruction "push and fix CI"); full `packages/db` suite green locally (328/328).
-- source_plan: `_bmad-output/initiative-pangolin-money-v1/tickets/epic-forecasting/tickets/story-assumption-chips-with-inline-edit-changed-state-and-reset-plan.md`
-  summary: `apps/server/src/http/ledger-perf.test.ts` report-route budget tests (300 ms, story 12.8) measured the first-ever request to each route, so one-off compile/query-plan costs counted against the budget and CI failed at 305–351 ms on runners across three runs while passing locally; a warm request now precedes the timed one in commit 0cfd377, keeping `BUDGET_MS` at 300.
-  evidence: Run 43569484285 (and its `--failed` rerun) failed only these two tests; both existed and passed at ac7805f, and every commit since is web-only or test-only — runner cold-path variance, not a regression from 8.7. Local: file green 3/3 after the warm request.
-  resolution: RESOLVED 2026-11-15 — the warm request landed in commit 0cfd377e1ff91d0eded7c4ccefff7f16dd70af77 ("warm report routes before the 300 ms budget check"), keeping `BUDGET_MS` at 300 with a timed request that no longer pays one-off compile/query-plan costs.
-- source_plan: `_bmad-output/initiative-pangolin-money-v1/tickets/epic-forecasting/tickets/story-assumption-chips-with-inline-edit-changed-state-and-reset-plan.md`
-  summary: The web bundle is one eager entry chunk (router.tsx imports every page statically) and crossed workbox's 2 MiB precache cap; commit 9f056ab splits echarts into its own chunk (entry 989 KB, echarts 1.12 MB), but the real fix is to stop shipping 1.1 MB of echarts on first load — lazy-import the chart components (`React.lazy` + Suspense) or switch to modular `echarts/core` with only the line/bar/sankey renderers, then re-check precache totals.
-  evidence: Container CI "Build the image" failed at run 43571366519 (`assets/index-B2xdTzvh.js is 2.11 MB, and won't be precached`); last green container build was ticket 8.5 (run 43300471915) before the echarts-backed net-worth charts; `import * as echarts from "echarts"` in `ForecastCashFlowChart.tsx`, `ForecastNetWorthChart.tsx`, `NetWorthTrendChart.tsx`, `SankeyCard.tsx`. After the split, `pnpm --filter @pangolin/web build` succeeds (precache 7 entries, 2.5 MB total) and apps/web is green 506/506.
-  resolution: RESOLVED 2026-11-15 by the ticket-10 sweep — commit f2e1895c873feecec309cb2e4151ebc7c5d7cdec lazy-mounts all four chart components at their page mount points (`React.lazy` + `Suspense`, the `PdfStatementCard` idiom) and moves `shortDayLabel` to `lib/forecast-labels.ts` so the cash-flow table and page no longer pull echarts. `pnpm --filter @pangolin/web build`: the entry `index-*.js` has no static echarts import (its only static import is the rolldown runtime; the echarts filename appears solely in the lazy-chunk URL map), echarts emits as its own async chunk that no route fetches on the critical path; workbox still precaches that chunk (globPatterns deliberately unchanged), and every precached file stays under 2 MiB. The `advancedChunks` group is kept — it now shapes that async chunk.
-- source_plan: `_bmad-output/initiative-pangolin-money-v1/tickets/epic-forecasting/tickets/story-re-address-an-installed-host-without-editing-env-by-hand-plan.md`
-  summary: `pnpm lint` is red at the baseline from biome `noNonNullAssertion` errors in apps/server seed tests (`forecast-seed.test.ts`, `forecast-assumptions-seed.test.ts`); clear them so the repo-wide lint gate is green for later tickets (the 8.15 AC1 "all green" only fails on these).
-  evidence: The 8.15 diff touches no `apps/server` file (`git diff --name-only 30d2654`), yet `pnpm exec biome lint` on the two untouched seed-test files still reports the `lint/style/noNonNullAssertion` diagnostics — they predate the build; raised by the ticket-15 quick-lens review.
-  resolution: RESOLVED 2026-11-18 by ticket 8.12's pre-flight, on human instruction to clear the gate. Correction to the record: what fails `pnpm lint` is two biome FORMAT errors — `deploy/install.test.ts` and `deploy/pangolin.test.ts`, whose hand-written shell snippets from 8.13/8.15 biome wants double-quoted (`biome check . --diagnostic-level=error` at 477d955 reports exactly those two; `biome lint` reports none). `biome check --write` formats them. The `noNonNullAssertion` diagnostics this entry names are warnings (19 in `apps/server/src/http/forecast-seed.test.ts`, 1 in `forecast-assumptions-seed.test.ts`); all 20 are rewritten as a `one()` guard plus the repo's existing `if (x === undefined) throw new Error(...)` idiom, so no assertion is weakened. Verified at this commit: `pnpm lint` green (302 warnings, of which 78 `noNonNullAssertion` remain in files 8.12 does not own — `packages/app`, `packages/domain`, `apps/web`, `goals-seed.test.ts`); `pnpm typecheck` clean; `pnpm exec vitest run deploy/install.test.ts deploy/pangolin.test.ts` 202 passed and the two seed files 11 passed.
+# Deferred Work
+
+### DW-1: pnpm lint fails at baseline 240d5fb with 5 biome errors no ticket owns
+
+origin: migrated from legacy ledger ("story-pdf-statement-upload-encrypted-attachment-storage-and-visual-plan.md"), 2026-11-26
+location: apps/web/src/pages/ReviewPage.test.tsx; packages/app/src/imports/set-aside.test.ts; packages/app/src/classify/llm-provider-use-cases.ts; packages/importers/src/index.ts
+reason: `pnpm lint` fails at baseline 240d5fb with 5 biome errors (format in `apps/web/src/pages/ReviewPage.test.tsx` and `packages/app/src/imports/set-aside.test.ts`; organizeImports in `packages/app/src/classify/llm-provider-use-cases.ts`, `packages/app/src/imports/set-aside.test.ts`, `packages/importers/src/index.ts`) that no ticket owns.
+status: open
+
+Evidence recorded at migration: verified on the baseline commit itself (`biome check` on a worktree at 240d5fb reports the errors — 7 there, 5 remain after story 5.8's own edits); story 5.8 touches none of these files and every file in its diff is biome-clean. All are auto-fixable (`biome check --write`), but fixing them adds four unrelated files to an unrelated ticket's diff.
+
+### DW-2: SPLIT_SOURCES lacks an "import" member, so domain-link's source: "import" branch is unreachable in production
+
+origin: migrated from legacy ledger ("story-merchant-domain-extraction-local-logo-proxy-and-privacy-guar-plan.md"), 2026-11-26
+location: packages/app/src/ports/unit-of-work.ts:407
+reason: The `classify/domain-link.ts` listener honors `source: "import"` for domain-link + logo-enqueue, but `SPLIT_SOURCES` (`packages/app/src/ports/unit-of-work.ts:407`) has no `"import"` member, so no production write can reach that branch; only a typed-cast direct-listener test covers it. When the import-confirmation flow starts writing through `setSplitField` with an `import` source, land a real end-to-end accept test (link + enqueue) and drop the cast.
+status: open
+
+Evidence recorded at migration: Loop-1 review finding 8 (plan Review Triage Log) — `setSplitField` validates `source: z.enum(SPLIT_SOURCES)`; `imports/pdf-review.ts` never writes payees via setSplitField; `domain-link.test.ts:324` casts `source: "import" as unknown as SplitSource`. Suite green 2026-10-28 (186 files / 2712 passed).
+
+### DW-3: e2e/categorise.spec.ts leaves its provider row and the categorise purpose assignment in the e2e database
+
+origin: migrated from legacy ledger ("story-milestone-m2-gate-verification-end-to-end-journey-and-releas-plan.md"), 2026-11-26
+location: e2e/categorise.spec.ts
+reason: `e2e/categorise.spec.ts` deletes its mock-llm fixture in `afterAll` but leaves its provider row and the `categorise` purpose assignment in the e2e database. Add teardown (DELETE the provider; `PUT /api/llm/purposes/categorise` with `providerId: null` clears the assignment, llm-provider-use-cases.ts:342) once the accounts/axe projects stop sharing mutable provider state.
+status: open
+
+Evidence recorded at migration: Quick-lens review finding 7 (plan Review Triage Log). Left deliberately for this release — the axe project's memoized `ensureLlmProvider` reads the same stack-wide provider state, and clearing it mid-suite risks cross-project flakes; the compose e2e DB is disposable.
+
+### DW-4: Cash-flow walk double-counts same-day recorded movements at day 0
+
+origin: migrated from legacy ledger ("story-tracer-bullet-planning-forecast-cash-flow-projection-with-lo-plan.md"), 2026-11-26
+location: packages/app/src/accounts/balance.ts:96
+reason: Entry 8.2 must reconcile recorded vs projected same-day movements — the walk opens at `balanceAsOf(today)` (already includes today's recorded transactions) and adds projected movements dated today on top, so a same-day recorded pay/bill double-counts the first chart point.
+status: open
+
+Evidence recorded at migration: Loop-1 review triage #1 (plan Review Triage Log); human decision 2026-11-11 accepted the behavior for the tracer (self-corrects next day) and assigned reconciliation to the full cash-flow model. `balanceAsOf` verified = snapshot + transactions through the date (`packages/app/src/accounts/balance.ts:96`).
+
+Resolution claimed in the legacy ledger (carried verbatim; status kept open per the migration manifest — verify against code before trusting): RESOLVED 2026-11-15 by ticket 8.2 — commit e63edca77d069543b4dceb300efb90e3502fa97a ("feat(forecast): funding accounts, series-covered exclusions, allocation debits, day-0 exact"; its body ends day-0 double counting — day 0 carries `balanceAsOf(today)`, projections run from tomorrow) plus migration 0030; `apps/server/src/http/forecast-seed.test.ts` walks every projected point against the seed's day-0-plus-deltas mirror.
+
+### DW-5: Shared-budget household scoping asymmetry can overstate dips (funding-account rules)
+
+origin: migrated from legacy ledger ("story-tracer-bullet-planning-forecast-cash-flow-projection-with-lo-plan.md"), 2026-11-26
+location: packages/db/src/repositories/pay-anchor.ts
+reason: Shared-budget household scoping — deposits project only from the viewer's own pay anchors while a shared budget is charged to the household anchor's deposit account (possibly the partner's), an asymmetry that can overstate dips; funding-account rules belong to entry 8.2.
+status: open
+
+Evidence recorded at migration: Loop-1 review triage #2 (plan Review Triage Log, low). `packages/db/src/repositories/pay-anchor.ts` `listVisible` filters to `viewer.personId`; the behavior matches AD-25's default rule and the intent decomposition assigns funding-account rules to entry 8.2.
+
+Resolution claimed in the legacy ledger (carried verbatim; status kept open per the migration manifest — verify against code before trusting): RESOLVED 2026-11-15 by ticket 8.2 — commit e63edca77d069543b4dceb300efb90e3502fa97a landed the assigned funding-account rules (migration 0030_budget_funding_account.sql; each budget charges a `fundingAccountId` validated via `findVisible`), and the walk projects movements only into accounts visible to the viewer, so a shared budget no longer silently overstates a partner's dips.
+
+### DW-6: Merchant-domain-extraction plan frontmatter ticket 9 disagrees with signature entry 5.9
+
+origin: migrated from legacy ledger ("story-tracer-bullet-planning-forecast-cash-flow-projection-with-lo-plan.md"), 2026-11-26
+location: _bmad-output/initiative-pangolin-money-v1/tickets/epic-llm-categorisation-pdf/tickets/story-merchant-domain-extraction-local-logo-proxy-and-privacy-guar-plan.md
+reason: `_bmad-output/initiative-pangolin-money-v1/tickets/epic-llm-categorisation-pdf/tickets/story-merchant-domain-extraction-local-logo-proxy-and-privacy-guar-plan.md` carries frontmatter `ticket: 9` alongside `signature: '5.9::…'` — the id and the signature's entry disagree; the board owner should reconcile them.
+status: open
+
+Evidence recorded at migration: Loop-1 review triage #6 (plan Review Triage Log, low). Pre-existing board bookkeeping unrelated to the forecast change; not produced by this build.
+
+Resolution claimed in the legacy ledger (carried verbatim; status kept open per the migration manifest — verify against code before trusting): RESOLVED 2026-11-15 by the ticket-10 sweep — commit f2e1895c873feecec309cb2e4151ebc7c5d7cdec corrected the merchant plan's frontmatter `epic: 11` to `epic: 5` (`tickets.toml` lists epic-llm-categorisation-pdf as id 5; the plan's `ticket: 9` and `signature: '5.9::…'` already agree and stay as they were). No tool reads the `epic:` key — tickets.py reads tickets.toml.
+
+### DW-7: packages/db/src/migrate.test.ts migration list stops at 0031, missing 0032_forecast_assumption_mortgage_terms
+
+origin: migrated from legacy ledger ("story-assumption-chips-with-inline-edit-changed-state-and-reset-plan.md"), 2026-11-26
+location: packages/db/src/migrate.test.ts
+reason: `packages/db/src/migrate.test.ts` hardcodes the migration list ending at `0031_forecast_assumption` while `0032_forecast_assumption_mortgage_terms.sql` (added in commit 7f2091e, ticket 8.5) exists, so the full-suite test fails on any tree from `7f2091e` onward — a one-line list addition fixes it.
+status: open
+
+Evidence recorded at migration: reproduced at baseline ac7805f during ticket 8.7's step-03 audit (`pnpm vitest run packages/db/src/migrate.test.ts` → 1 failed | 34 passed); pre-existing, and 8.7's plan forbids touching `packages/db`.
+
+Resolution claimed in the legacy ledger (carried verbatim; status kept open per the migration manifest — verify against code before trusting): RESOLVED 2026-11-14 — added `0032_forecast_assumption_mortgage_terms` to the list in commit 60236f9 (human instruction "push and fix CI"); full `packages/db` suite green locally (328/328).
+
+### DW-8: ledger-perf report-route budget tests measured cold first requests; warm-up fix landed in 0cfd377
+
+origin: migrated from legacy ledger ("story-assumption-chips-with-inline-edit-changed-state-and-reset-plan.md"), 2026-11-26
+location: apps/server/src/http/ledger-perf.test.ts
+reason: `apps/server/src/http/ledger-perf.test.ts` report-route budget tests (300 ms, story 12.8) measured the first-ever request to each route, so one-off compile/query-plan costs counted against the budget and CI failed at 305–351 ms on runners across three runs while passing locally; a warm request now precedes the timed one in commit 0cfd377, keeping `BUDGET_MS` at 300.
+status: open
+
+Evidence recorded at migration: Run 43569484285 (and its `--failed` rerun) failed only these two tests; both existed and passed at ac7805f, and every commit since is web-only or test-only — runner cold-path variance, not a regression from 8.7. Local: file green 3/3 after the warm request.
+
+Resolution claimed in the legacy ledger (carried verbatim; status kept open per the migration manifest — verify against code before trusting): RESOLVED 2026-11-15 — the warm request landed in commit 0cfd377e1ff91d0eded7c4ccefff7f16dd70af77 ("warm report routes before the 300 ms budget check"), keeping `BUDGET_MS` at 300 with a timed request that no longer pays one-off compile/query-plan costs.
+
+### DW-9: Web bundle ships 1.1 MB of echarts on first load — lazy-import charts or modular echarts/core
+
+origin: migrated from legacy ledger ("story-assumption-chips-with-inline-edit-changed-state-and-reset-plan.md"), 2026-11-26
+location: apps/web/src/router.tsx; ForecastCashFlowChart.tsx; ForecastNetWorthChart.tsx; NetWorthTrendChart.tsx; SankeyCard.tsx
+reason: The web bundle is one eager entry chunk (router.tsx imports every page statically) and crossed workbox's 2 MiB precache cap; commit 9f056ab splits echarts into its own chunk (entry 989 KB, echarts 1.12 MB), but the real fix is to stop shipping 1.1 MB of echarts on first load — lazy-import the chart components (`React.lazy` + Suspense) or switch to modular `echarts/core` with only the line/bar/sankey renderers, then re-check precache totals.
+status: open
+
+Evidence recorded at migration: Container CI "Build the image" failed at run 43571366519 (`assets/index-B2xdTzvh.js is 2.11 MB, and won't be precached`); last green container build was ticket 8.5 (run 43300471915) before the echarts-backed net-worth charts; `import * as echarts from "echarts"` in `ForecastCashFlowChart.tsx`, `ForecastNetWorthChart.tsx`, `NetWorthTrendChart.tsx`, `SankeyCard.tsx`. After the split, `pnpm --filter @pangolin/web build` succeeds (precache 7 entries, 2.5 MB total) and apps/web is green 506/506.
+
+Resolution claimed in the legacy ledger (carried verbatim; status kept open per the migration manifest — verify against code before trusting): RESOLVED 2026-11-15 by the ticket-10 sweep — commit f2e1895c873feecec309cb2e4151ebc7c5d7cdec lazy-mounts all four chart components at their page mount points (`React.lazy` + `Suspense`, the `PdfStatementCard` idiom) and moves `shortDayLabel` to `lib/forecast-labels.ts` so the cash-flow table and page no longer pull echarts. `pnpm --filter @pangolin/web build`: the entry `index-*.js` has no static echarts import (its only static import is the rolldown runtime; the echarts filename appears solely in the lazy-chunk URL map), echarts emits as its own async chunk that no route fetches on the critical path; workbox still precaches that chunk (globPatterns deliberately unchanged), and every precached file stays under 2 MiB. The `advancedChunks` group is kept — it now shapes that async chunk.
+
+### DW-10: pnpm lint red at baseline from biome diagnostics in apps/server seed tests
+
+origin: migrated from legacy ledger ("story-re-address-an-installed-host-without-editing-env-by-hand-plan.md"), 2026-11-26
+location: apps/server/src/http/forecast-seed.test.ts; apps/server/src/http/forecast-assumptions-seed.test.ts
+reason: `pnpm lint` is red at the baseline from biome `noNonNullAssertion` errors in apps/server seed tests (`forecast-seed.test.ts`, `forecast-assumptions-seed.test.ts`); clear them so the repo-wide lint gate is green for later tickets (the 8.15 AC1 "all green" only fails on these).
+status: open
+
+Evidence recorded at migration: The 8.15 diff touches no `apps/server` file (`git diff --name-only 30d2654`), yet `pnpm exec biome lint` on the two untouched seed-test files still reports the `lint/style/noNonNullAssertion` diagnostics — they predate the build; raised by the ticket-15 quick-lens review.
+
+Resolution claimed in the legacy ledger (carried verbatim; status kept open per the migration manifest — verify against code before trusting): RESOLVED 2026-11-18 by ticket 8.12's pre-flight, on human instruction to clear the gate. Correction to the record: what fails `pnpm lint` is two biome FORMAT errors — `deploy/install.test.ts` and `deploy/pangolin.test.ts`, whose hand-written shell snippets from 8.13/8.15 biome wants double-quoted (`biome check . --diagnostic-level=error` at 477d955 reports exactly those two; `biome lint` reports none). `biome check --write` formats them. The `noNonNullAssertion` diagnostics this entry names are warnings (19 in `apps/server/src/http/forecast-seed.test.ts`, 1 in `forecast-assumptions-seed.test.ts`); all 20 are rewritten as a `one()` guard plus the repo's existing `if (x === undefined) throw new Error(...)` idiom, so no assertion is weakened. Verified at this commit: `pnpm lint` green (302 warnings, of which 78 `noNonNullAssertion` remain in files 8.12 does not own — `packages/app`, `packages/domain`, `apps/web`, `goals-seed.test.ts`); `pnpm typecheck` clean; `pnpm exec vitest run deploy/install.test.ts deploy/pangolin.test.ts` 202 passed and the two seed files 11 passed.
