@@ -16,6 +16,7 @@ origin: migrated from legacy ledger ("story-merchant-domain-extraction-local-log
 location: packages/app/src/ports/unit-of-work.ts:407
 reason: The `classify/domain-link.ts` listener honors `source: "import"` for domain-link + logo-enqueue, but `SPLIT_SOURCES` (`packages/app/src/ports/unit-of-work.ts:407`) has no `"import"` member, so no production write can reach that branch; only a typed-cast direct-listener test covers it. When the import-confirmation flow starts writing through `setSplitField` with an `import` source, land a real end-to-end accept test (link + enqueue) and drop the cast.
 status: open
+decision: 2026-11-26 Add import source now — Add "import" to SPLIT_SOURCES (packages/app/src/ports/unit-of-work.ts:410), give it an explicit AD-10 precedence slot in packages/app/src/ledger/provenance.ts (proposed between rule and payee: machine-confirmed import beats payee/activity defaults but loses to user edits and explicit rules), route the import-confirmation payee write through setSplitField with source "import", land a real end-to-end accept test in packages/app/src/classify/domain-link.test.ts (link + logo-enqueue in one transaction) and drop the cast at line 335.
 
 Evidence recorded at migration: Loop-1 review finding 8 (plan Review Triage Log) — `setSplitField` validates `source: z.enum(SPLIT_SOURCES)`; `imports/pdf-review.ts` never writes payees via setSplitField; `domain-link.test.ts:324` casts `source: "import" as unknown as SplitSource`. Suite green 2026-10-28 (186 files / 2712 passed).
 
