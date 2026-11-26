@@ -33,6 +33,9 @@ const runId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8
 const model = `mock-live-${runId}`;
 const fixturePath = join(fixtureDir, `${model}.json`);
 
+/** The provider row this run creates, kept for the teardown; undefined until setup gets there. */
+let createdProviderId: string | undefined;
+
 const categoriseCommand = (): string => {
   const command = process.env.E2E_CATEGORISE_COMMAND;
   if (command === undefined || command === "") {
@@ -120,7 +123,7 @@ function writeFixture(categoryId: string): void {
   writeFileSync(fixturePath, `${JSON.stringify(fixture, null, 2)}\n`);
 }
 
-async function setupProvider(page: Page): Promise<void> {
+async function setupProvider(page: Page): Promise<string> {
   const created = await page.evaluate(
     async ([baseUrl, m]) => {
       const res = await fetch("/api/llm/providers", {
@@ -151,6 +154,7 @@ async function setupProvider(page: Page): Promise<void> {
     [created.id],
   );
   expect(assigned).toBe(200);
+  return created.id;
 }
 
 /** Import a three-row statement through the popover, exactly as a person would. */
@@ -181,9 +185,40 @@ async function importStatement(page: Page, accountName: string): Promise<void> {
   await expect(dialog).toBeHidden();
 }
 
-test.afterAll(() => {
+test.afterAll(async ({ browser }) => {
   // The fixture lives in the repository tree only for the duration of the run.
   rmSync(fixturePath, { force: true });
+  if (createdProviderId === undefined) return;
+  const providerId = createdProviderId;
+  // The run leaves no provider row and no `categorise` assignment behind. Provider writes sit
+  // behind requireRecentAuth, whose window runs from the session start, and the test's context
+  // is long closed by now: sign in fresh, the idiom axe.spec's ensureLlmProvider uses. Unassign
+  // through the documented path first, then delete the row (deleteLlmProvider would also
+  // cascade the assignment). Later specs are safe: axe's ensureLlmProvider creates its own row
+  // when the household has none, and pdf-import/import arrange their own providers.
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await signInWithPassword(page, loadAccount());
+    const unassigned = await page.evaluate(
+      async () =>
+        (
+          await fetch("/api/llm/purposes/categorise", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ providerId: null }),
+          })
+        ).status,
+    );
+    expect(unassigned).toBe(200);
+    const deleted = await page.evaluate(
+      async ([id]) => (await fetch(`/api/llm/providers/${id}`, { method: "DELETE" })).status,
+      [providerId],
+    );
+    expect(deleted).toBe(200);
+  } finally {
+    await context.close();
+  }
 });
 
 test("categorises imported rows and bulk-accepts them from the review inbox", async ({ page }) => {
@@ -196,7 +231,7 @@ test("categorises imported rows and bulk-accepts them from the review inbox", as
   const accountId = await createAccount(page, name);
   const categoryId = await someCategory(page);
   writeFixture(categoryId);
-  await setupProvider(page);
+  createdProviderId = await setupProvider(page);
 
   await importStatement(page, name);
   expect(await reviewCount(page)).toBe(openBefore + 3);
