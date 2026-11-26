@@ -5,7 +5,8 @@
 origin: migrated from legacy ledger ("story-pdf-statement-upload-encrypted-attachment-storage-and-visual-plan.md"), 2026-11-26
 location: apps/web/src/pages/ReviewPage.test.tsx; packages/app/src/imports/set-aside.test.ts; packages/app/src/classify/llm-provider-use-cases.ts; packages/importers/src/index.ts
 reason: `pnpm lint` fails at baseline 240d5fb with 5 biome errors (format in `apps/web/src/pages/ReviewPage.test.tsx` and `packages/app/src/imports/set-aside.test.ts`; organizeImports in `packages/app/src/classify/llm-provider-use-cases.ts`, `packages/app/src/imports/set-aside.test.ts`, `packages/importers/src/index.ts`) that no ticket owns.
-status: open
+status: done 2026-11-26
+resolution: already resolved: `pnpm lint` exits 0 at HEAD (biome check . --diagnostic-level=error reports nothing; boundaries ok); the five baseline-240d5fb errors were cleared by 754d7c5 (ticket 5.10 hygiene sweep, 'biome 0/0 repo-wide'), which touched ReviewPage.test.tsx and packages/importers/src/index.ts after 240d5fb
 
 Evidence recorded at migration: verified on the baseline commit itself (`biome check` on a worktree at 240d5fb reports the errors — 7 there, 5 remain after story 5.8's own edits); story 5.8 touches none of these files and every file in its diff is biome-clean. All are auto-fixable (`biome check --write`), but fixing them adds four unrelated files to an unrelated ticket's diff.
 
@@ -32,7 +33,8 @@ Evidence recorded at migration: Quick-lens review finding 7 (plan Review Triage 
 origin: migrated from legacy ledger ("story-tracer-bullet-planning-forecast-cash-flow-projection-with-lo-plan.md"), 2026-11-26
 location: packages/app/src/accounts/balance.ts:96
 reason: Entry 8.2 must reconcile recorded vs projected same-day movements — the walk opens at `balanceAsOf(today)` (already includes today's recorded transactions) and adds projected movements dated today on top, so a same-day recorded pay/bill double-counts the first chart point.
-status: open
+status: done 2026-11-26
+resolution: already resolved: packages/app/src/planning/forecast.ts:200-201 — day 0 is balanceAsOf(today) and projected movements run from tomorrow; header comment at forecast.ts:3 states nothing due today is re-projected; fixed by e63edca ('day-0 exact'), verified green via apps/server/src/http/forecast-seed.test.ts:206-208 day-0 mirror walk
 
 Evidence recorded at migration: Loop-1 review triage #1 (plan Review Triage Log); human decision 2026-11-11 accepted the behavior for the tracer (self-corrects next day) and assigned reconciliation to the full cash-flow model. `balanceAsOf` verified = snapshot + transactions through the date (`packages/app/src/accounts/balance.ts:96`).
 
@@ -43,7 +45,8 @@ Resolution claimed in the legacy ledger (carried verbatim; status kept open per 
 origin: migrated from legacy ledger ("story-tracer-bullet-planning-forecast-cash-flow-projection-with-lo-plan.md"), 2026-11-26
 location: packages/db/src/repositories/pay-anchor.ts
 reason: Shared-budget household scoping — deposits project only from the viewer's own pay anchors while a shared budget is charged to the household anchor's deposit account (possibly the partner's), an asymmetry that can overstate dips; funding-account rules belong to entry 8.2.
-status: open
+status: done 2026-11-26
+resolution: already resolved: commit e63edca landed funding-account rules: packages/app/src/planning/forecast.ts:296 charges budget.fundingAccountId ?? scope.accountId; packages/app/src/planning/budgets.ts:200-201 validates fundingAccountId via tx.accounts.findVisible; migration 0030_budget_funding_account.sql exists
 
 Evidence recorded at migration: Loop-1 review triage #2 (plan Review Triage Log, low). `packages/db/src/repositories/pay-anchor.ts` `listVisible` filters to `viewer.personId`; the behavior matches AD-25's default rule and the intent decomposition assigns funding-account rules to entry 8.2.
 
@@ -54,7 +57,8 @@ Resolution claimed in the legacy ledger (carried verbatim; status kept open per 
 origin: migrated from legacy ledger ("story-tracer-bullet-planning-forecast-cash-flow-projection-with-lo-plan.md"), 2026-11-26
 location: _bmad-output/initiative-pangolin-money-v1/tickets/epic-llm-categorisation-pdf/tickets/story-merchant-domain-extraction-local-logo-proxy-and-privacy-guar-plan.md
 reason: `_bmad-output/initiative-pangolin-money-v1/tickets/epic-llm-categorisation-pdf/tickets/story-merchant-domain-extraction-local-logo-proxy-and-privacy-guar-plan.md` carries frontmatter `ticket: 9` alongside `signature: '5.9::…'` — the id and the signature's entry disagree; the board owner should reconcile them.
-status: open
+status: done 2026-11-26
+resolution: already resolved: plan frontmatter now reads ticket: 9, epic: 5, signature: '5.9::…' (lines 8-14) — the ids agree; commit f2e1895 corrected epic: 11 to epic: 5 per tickets.toml (epic-llm-categorisation-pdf is id 5)
 
 Evidence recorded at migration: Loop-1 review triage #6 (plan Review Triage Log, low). Pre-existing board bookkeeping unrelated to the forecast change; not produced by this build.
 
@@ -65,7 +69,8 @@ Resolution claimed in the legacy ledger (carried verbatim; status kept open per 
 origin: migrated from legacy ledger ("story-assumption-chips-with-inline-edit-changed-state-and-reset-plan.md"), 2026-11-26
 location: packages/db/src/migrate.test.ts
 reason: `packages/db/src/migrate.test.ts` hardcodes the migration list ending at `0031_forecast_assumption` while `0032_forecast_assumption_mortgage_terms.sql` (added in commit 7f2091e, ticket 8.5) exists, so the full-suite test fails on any tree from `7f2091e` onward — a one-line list addition fixes it.
-status: open
+status: done 2026-11-26
+resolution: already resolved: packages/db/src/migrate.test.ts:81 lists "0032_forecast_assumption_mortgage_terms"; added by commit 60236f9; `pnpm vitest run packages/db/src/migrate.test.ts` at HEAD passes 35/35
 
 Evidence recorded at migration: reproduced at baseline ac7805f during ticket 8.7's step-03 audit (`pnpm vitest run packages/db/src/migrate.test.ts` → 1 failed | 34 passed); pre-existing, and 8.7's plan forbids touching `packages/db`.
 
@@ -76,7 +81,8 @@ Resolution claimed in the legacy ledger (carried verbatim; status kept open per 
 origin: migrated from legacy ledger ("story-assumption-chips-with-inline-edit-changed-state-and-reset-plan.md"), 2026-11-26
 location: apps/server/src/http/ledger-perf.test.ts
 reason: `apps/server/src/http/ledger-perf.test.ts` report-route budget tests (300 ms, story 12.8) measured the first-ever request to each route, so one-off compile/query-plan costs counted against the budget and CI failed at 305–351 ms on runners across three runs while passing locally; a warm request now precedes the timed one in commit 0cfd377, keeping `BUDGET_MS` at 300.
-status: open
+status: done 2026-11-26
+resolution: already resolved: apps/server/src/http/ledger-perf.test.ts:245-250 — one untimed warm request precedes each timed budget check, BUDGET_MS stays 300; landed in commit 0cfd377 ('warm report routes before the 300 ms budget check')
 
 Evidence recorded at migration: Run 43569484285 (and its `--failed` rerun) failed only these two tests; both existed and passed at ac7805f, and every commit since is web-only or test-only — runner cold-path variance, not a regression from 8.7. Local: file green 3/3 after the warm request.
 
@@ -87,7 +93,8 @@ Resolution claimed in the legacy ledger (carried verbatim; status kept open per 
 origin: migrated from legacy ledger ("story-assumption-chips-with-inline-edit-changed-state-and-reset-plan.md"), 2026-11-26
 location: apps/web/src/router.tsx; ForecastCashFlowChart.tsx; ForecastNetWorthChart.tsx; NetWorthTrendChart.tsx; SankeyCard.tsx
 reason: The web bundle is one eager entry chunk (router.tsx imports every page statically) and crossed workbox's 2 MiB precache cap; commit 9f056ab splits echarts into its own chunk (entry 989 KB, echarts 1.12 MB), but the real fix is to stop shipping 1.1 MB of echarts on first load — lazy-import the chart components (`React.lazy` + Suspense) or switch to modular `echarts/core` with only the line/bar/sankey renderers, then re-check precache totals.
-status: open
+status: done 2026-11-26
+resolution: already resolved: commit f2e1895 lazy-mounts all four charts: apps/web/src/pages/CashFlowPage.tsx:18 (SankeyCard), ForecastPage.tsx:29+34 (ForecastCashFlowChart, ForecastNetWorthChart), NetWorthPage.tsx:17 (NetWorthTrendChart) via lazy(() => …), so echarts is no longer a static entry import
 
 Evidence recorded at migration: Container CI "Build the image" failed at run 43571366519 (`assets/index-B2xdTzvh.js is 2.11 MB, and won't be precached`); last green container build was ticket 8.5 (run 43300471915) before the echarts-backed net-worth charts; `import * as echarts from "echarts"` in `ForecastCashFlowChart.tsx`, `ForecastNetWorthChart.tsx`, `NetWorthTrendChart.tsx`, `SankeyCard.tsx`. After the split, `pnpm --filter @pangolin/web build` succeeds (precache 7 entries, 2.5 MB total) and apps/web is green 506/506.
 
@@ -98,7 +105,8 @@ Resolution claimed in the legacy ledger (carried verbatim; status kept open per 
 origin: migrated from legacy ledger ("story-re-address-an-installed-host-without-editing-env-by-hand-plan.md"), 2026-11-26
 location: apps/server/src/http/forecast-seed.test.ts; apps/server/src/http/forecast-assumptions-seed.test.ts
 reason: `pnpm lint` is red at the baseline from biome `noNonNullAssertion` errors in apps/server seed tests (`forecast-seed.test.ts`, `forecast-assumptions-seed.test.ts`); clear them so the repo-wide lint gate is green for later tickets (the 8.15 AC1 "all green" only fails on these).
-status: open
+status: done 2026-11-26
+resolution: already resolved: commit 7cde9c9 ('chore(lint): clear biome errors and seed-test non-null assertions') cleared the gate: `pnpm lint` exits 0 at HEAD and forecast-seed.test.ts uses the one() guard (e.g. apps/server/src/http/forecast-seed.test.ts:185); remaining noNonNullAssertion hits are warnings, which do not fail the gate
 
 Evidence recorded at migration: The 8.15 diff touches no `apps/server` file (`git diff --name-only 30d2654`), yet `pnpm exec biome lint` on the two untouched seed-test files still reports the `lint/style/noNonNullAssertion` diagnostics — they predate the build; raised by the ticket-15 quick-lens review.
 
