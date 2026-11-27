@@ -484,6 +484,17 @@ describe("AccountsPage", () => {
               payoffDate: "2047-04-15",
               nextDueDate: "2026-07-16",
               interestPaidCents: null,
+              chart: {
+                actual: [{ date: "2026-07-15", balanceCents: 59_077_213 }],
+                projected: [
+                  { date: "2026-07-15", balanceCents: 59_077_213 },
+                  { date: "2047-04-15", balanceCents: 0 },
+                ],
+                withExtras: null,
+                payoffDate: "2047-04-15",
+                payoffWithExtrasDate: null,
+                yearlyExtraCapCents: null,
+              },
             },
           }
         : { accountId: id, accountName: "Joint home loan", schedule: null },

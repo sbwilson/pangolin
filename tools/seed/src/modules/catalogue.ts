@@ -28,9 +28,9 @@ export const OPENING_CENTS: Readonly<Record<string, number>> = {
   [ACCOUNT_KEYS.everyday]: 420_000,
   [ACCOUNT_KEYS.offset]: 1_850_000,
   [ACCOUNT_KEYS.homeLoan]: -52_000_000,
-  // The ledger stays flat at the projected schedule's still-owed on the seed's today; the
-  // Actual line from entered figures arrives in story 14.3.
-  [ACCOUNT_KEYS.fortnightlyLoan]: -59_077_213,
+  // Story 14.3: the tracer loan opens at the borrowed amount and its ledger walks the pure
+  // schedule down to −590_772_13 by today, so the loan detail's Actual line is credible.
+  [ACCOUNT_KEYS.fortnightlyLoan]: -60_000_000,
   [ACCOUNT_KEYS.savings]: 2_200_000,
   [ACCOUNT_KEYS.card]: -120_000,
   [ACCOUNT_KEYS.privateA]: 380_000,

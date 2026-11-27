@@ -6,7 +6,7 @@
 // A loan whose terms or starting rate are not recorded yet is offered the chance to add
 // them — the server answers 200 with no schedule, so this is a message, never an error.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import {
   type AccountView,
   addLoanInterestEntry,
@@ -16,6 +16,15 @@ import {
   type Me,
 } from "../api.ts";
 import { formatCents, parseCents } from "../lib/money.ts";
+
+// echarts only loads when the balance and repayment cards actually render: it stays out of the
+// entry graph and off the account page's critical path, as the net-worth trend does.
+const LoanBalanceChart = lazy(() =>
+  import("../components/LoanBalanceChart.tsx").then((m) => ({ default: m.LoanBalanceChart })),
+);
+const LoanRepaymentBars = lazy(() =>
+  import("../components/LoanRepaymentBars.tsx").then((m) => ({ default: m.LoanRepaymentBars })),
+);
 
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : "Something went wrong";
@@ -177,6 +186,12 @@ export function LoanSection({
       <p className="m-0 mt-3 text-xs text-muted-foreground">
         Estimate: worked out from the rate and term.
       </p>
+      {/* Story 14.3: the Balance-over-time lines and the repayment split, between the tiles and
+          the interest entries the bars are drawn from. */}
+      <Suspense fallback={<div className="mt-4 h-72 w-full" aria-hidden="true" />}>
+        <LoanBalanceChart chart={facts.chart} today={today} />
+        <LoanRepaymentBars entries={facts.interestEntries ?? []} />
+      </Suspense>
       <InterestEntries accountId={account.id} entries={facts.interestEntries ?? []} />
     </section>
   );
@@ -245,8 +260,10 @@ function InterestEntries({
         </div>
       )}
       {newestFirst.length === 0 ? (
+        // 14.3: the repayment card above carries the plan's "Add interest from a statement to
+        // see the split." invitation, so this list says its own piece rather than repeating it.
         <p className="m-0 mt-1 text-sm text-muted-foreground">
-          Add interest from a statement to see the split.
+          No periods entered yet. Add one below to see its split.
         </p>
       ) : (
         <ul className="m-0 mt-2 list-none p-0">

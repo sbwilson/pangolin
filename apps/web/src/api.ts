@@ -942,6 +942,23 @@ export interface LoanInterestEntryView {
   readonly source: string;
 }
 
+/** One Balance-over-time chart point (story 14.3): the day and the balance owed, positive. */
+export interface LoanChartPoint {
+  readonly date: string;
+  readonly balanceCents: number;
+}
+
+/** The loan detail's chart lines (story 14.3): ledger actual, projection, and the With-extras
+ * cap assumption (null while the terms record no cap). Both payoff dates ride the zero line. */
+export interface LoanScheduleChart {
+  readonly actual: readonly LoanChartPoint[];
+  readonly projected: readonly LoanChartPoint[];
+  readonly withExtras: readonly LoanChartPoint[] | null;
+  readonly payoffDate: string;
+  readonly payoffWithExtrasDate: string | null;
+  readonly yearlyExtraCapCents: number | null;
+}
+
 /** The projected figures the loan detail shows. */
 export interface LoanScheduleFacts {
   readonly terms: LoanScheduleTerms;
@@ -958,6 +975,8 @@ export interface LoanScheduleFacts {
   readonly interestPaidCents: number | null;
   /** Entered figures, oldest first; the key is absent while none are entered (14.2). */
   readonly interestEntries?: readonly LoanInterestEntryView[];
+  /** The Balance-over-time lines (story 14.3). */
+  readonly chart: LoanScheduleChart;
 }
 
 export interface LoanScheduleResult {

@@ -37,7 +37,8 @@ describe("home-loan", () => {
       repaymentCents: 200_000,
       repaymentCadence: "fortnightly",
       comparisonRate: "6.42",
-      yearlyExtraCapCents: null,
+      // Story 14.3: a $10,000.00 a year extras cap, so the chart draws the With-extras line.
+      yearlyExtraCapCents: 10_000_00,
       offsetAccount: null,
     });
     expect(events.slice(1)).toEqual([
@@ -80,6 +81,7 @@ describe("home-loan", () => {
       // 60000000 × 6 ÷ 1200: the first month's interest, below the repayment.
       "home-loan.firstMonthInterestCents": 300_000,
       "home-loan.currentRate": "6.5",
+      "home-loan.yearlyExtraCapCents": 10_000_00,
       "home-loan.rateChanges": rateChanges.map((r) => ({
         effectiveFrom: r.effectiveFrom,
         rate: r.rate,

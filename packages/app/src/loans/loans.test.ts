@@ -811,3 +811,165 @@ describe("getLoanSchedule with entered interest (story 14.2)", () => {
     expect(facts!.interestStillToPayCents).toBe(facts!.totalInterestCents + between);
   });
 });
+
+// Story 14.3: the Balance-over-time chart series on the memory uow. The Actual line walks the
+// ledger's month-end snapshots; Projected follows the 14.2 composite from today; With-extras
+// runs the cap assumption when the terms record one.
+describe("getLoanSchedule chart (story 14.3)", () => {
+  /** The tracer loan's ledger: opening at the borrowed amount, then the pure walk's month-ends. */
+  const ledgerMonthEnds = [
+    { asOf: "2025-07-15", balanceCents: -60_000_000 },
+    { asOf: "2026-01-31", balanceCents: -59_866_667 },
+    { asOf: "2026-02-28", balanceCents: -59_732_667 },
+    { asOf: "2026-03-31", balanceCents: -59_597_997 },
+    { asOf: "2026-04-30", balanceCents: -59_462_654 },
+    { asOf: "2026-05-31", balanceCents: -59_326_634 },
+    { asOf: "2026-06-30", balanceCents: -59_189_934 },
+    { asOf: "2026-07-15", balanceCents: -59_077_213 },
+  ] as const;
+
+  function seedSnapshots(
+    uow: MemoryUnitOfWork,
+    accountId: string,
+    balances: readonly { readonly asOf: string; readonly balanceCents: number }[],
+  ) {
+    uow.state.balanceSnapshots.push(
+      ...balances.map((b, i) => ({
+        id: `snap-${accountId}-${i}` as Id<"BalanceSnapshot">,
+        accountId: accountId as Id<"Account">,
+        asOf: b.asOf,
+        balanceCents: b.balanceCents,
+        source: "statement" as const,
+        importBatchId: null,
+        createdAt: STAMP,
+        updatedAt: STAMP,
+      })),
+    );
+  }
+
+  it("walks the ledger month-ends and meets the projection at today", () => {
+    const { ctx, uow } = setup();
+    seedLoan(ctx);
+    seedSnapshots(uow, "loan-1", ledgerMonthEnds);
+    const chart = getLoanSchedule(ctx, "loan-1").schedule!.chart;
+    // The snapshot history starts before the loan; the line starts at the loan's start month,
+    // at each month-end, with liabilities negated, and ends today.
+    expect(chart.actual).toEqual([
+      { date: "2026-01-31", balanceCents: 59_866_667 },
+      { date: "2026-02-28", balanceCents: 59_732_667 },
+      { date: "2026-03-31", balanceCents: 59_597_997 },
+      { date: "2026-04-30", balanceCents: 59_462_654 },
+      { date: "2026-05-31", balanceCents: 59_326_634 },
+      { date: "2026-06-30", balanceCents: 59_189_934 },
+      { date: "2026-07-15", balanceCents: 59_077_213 },
+    ]);
+    // Projected starts where the ledger ends and runs month-ends to the payoff at zero.
+    expect(chart.projected[0]).toEqual({ date: "2026-07-15", balanceCents: 59_077_213 });
+    expect(chart.projected[1]).toEqual({ date: "2026-07-31", balanceCents: 59_077_213 });
+    expect(chart.projected.at(-1)).toEqual({ date: "2047-04-15", balanceCents: 0 });
+    for (let i = 1; i < chart.projected.length; i++) {
+      expect(chart.projected[i]?.balanceCents).toBeLessThanOrEqual(
+        chart.projected[i - 1]?.balanceCents ?? 0,
+      );
+    }
+    expect(chart.payoffDate).toBe("2047-04-15");
+    // No cap recorded: no With-extras series and no second payoff date.
+    expect(chart.withExtras).toBeNull();
+    expect(chart.payoffWithExtrasDate).toBeNull();
+    expect(chart.yearlyExtraCapCents).toBeNull();
+  });
+
+  it("adds the With-extras line and an earlier payoff when a yearly cap is recorded", () => {
+    const { ctx, uow } = setup();
+    setLoanTerms(ctx, {
+      accountId: "loan-1",
+      lender: "Demo Bank",
+      loanType: "principal_and_interest",
+      borrowedCents: 60_000_000,
+      startOn: "2026-01-15",
+      termMonths: 360,
+      repaymentCents: 200_000,
+      repaymentCadence: "fortnightly",
+      comparisonRate: "6.42",
+      yearlyExtraCapCents: 10_000_00,
+    });
+    addLoanRateChange(ctx, { accountId: "loan-1", effectiveFrom: "2026-01-15", rate: "6" });
+    addLoanRateChange(ctx, { accountId: "loan-1", effectiveFrom: "2026-07-15", rate: "6.5" });
+    seedSnapshots(uow, "loan-1", ledgerMonthEnds);
+    const chart = getLoanSchedule(ctx, "loan-1").schedule!.chart;
+    expect(chart.yearlyExtraCapCents).toBe(10_000_00);
+    expect(chart.withExtras).not.toBeNull();
+    // Same starting point as Projected — the balance owed today — and it ends at zero,
+    // strictly earlier than the no-extras payoff of 2047-04-15.
+    expect(chart.withExtras?.[0]).toEqual({ date: "2026-07-15", balanceCents: 59_077_213 });
+    expect(chart.withExtras?.at(-1)).toEqual({
+      date: chart.payoffWithExtrasDate,
+      balanceCents: 0,
+    });
+    expect((chart.payoffWithExtrasDate ?? "9999") < "2047-04-15").toBe(true);
+    for (let i = 1; i < (chart.withExtras?.length ?? 0); i++) {
+      expect(chart.withExtras?.[i]?.balanceCents).toBeLessThanOrEqual(
+        chart.withExtras?.[i - 1]?.balanceCents ?? 0,
+      );
+    }
+    // A year in, the extras line already owes less than the plain projection.
+    const extrasAfter = chart.withExtras?.find((p) => p.date === "2027-07-31");
+    const plainAfter = chart.projected.find((p) => p.date === "2027-07-31");
+    expect(extrasAfter?.balanceCents).toBeLessThan(plainAfter?.balanceCents ?? 0);
+  });
+
+  it("projects from the anchored figures once a quarter is entered", () => {
+    const { ctx, uow } = setup();
+    seedLoan(ctx);
+    addLoanInterestEntry(ctx, {
+      accountId: "loan-1",
+      periodStart: "2026-04-01",
+      periodEnd: "2026-06-30",
+      interestCents: 900_000,
+    });
+    seedSnapshots(uow, "loan-1", ledgerMonthEnds);
+    const chart = getLoanSchedule(ctx, "loan-1").schedule!.chart;
+    // The ledger still plots the ledger; the projection restarts from the corrected balance
+    // (59,161,154¢, the 14.2 pin) and pays off on the restart's date.
+    expect(chart.actual.at(-1)).toEqual({ date: "2026-07-15", balanceCents: 59_077_213 });
+    expect(chart.projected[0]).toEqual({ date: "2026-07-15", balanceCents: 59_161_154 });
+    expect(chart.projected.at(-1)).toEqual({ date: "2047-05-01", balanceCents: 0 });
+  });
+
+  it("shows the ledger only once the loan is paid off", () => {
+    const { ctx, uow } = setup();
+    setLoanTerms(ctx, {
+      accountId: "loan-1",
+      lender: "Demo Bank",
+      loanType: "principal_and_interest",
+      borrowedCents: 30_000,
+      startOn: "2026-01-15",
+      termMonths: 360,
+      repaymentCents: 20_000,
+      repaymentCadence: "monthly",
+      // A cap cannot draw a With-extras line for a debt that no longer exists.
+      yearlyExtraCapCents: 10_000_00,
+    });
+    addLoanRateChange(ctx, { accountId: "loan-1", effectiveFrom: "2026-01-15", rate: "6" });
+    seedSnapshots(uow, "loan-1", [
+      { asOf: "2025-07-15", balanceCents: -30_000 },
+      { asOf: "2026-01-31", balanceCents: -10_150 },
+      { asOf: "2026-02-28", balanceCents: 0 },
+    ]);
+    const chart = getLoanSchedule(ctx, "loan-1").schedule!.chart;
+    expect(chart.actual.map((p) => p.balanceCents)).toEqual([10_150, 0, 0, 0, 0, 0, 0]);
+    // Payoff (2026-02-15) is in the past: no forward series, and the label rides the zero line.
+    expect(chart.projected).toEqual([]);
+    expect(chart.payoffDate).toBe("2026-02-15");
+    expect(chart.withExtras).toBeNull();
+    expect(chart.payoffWithExtrasDate).toBeNull();
+  });
+
+  it("plots zeros where the ledger has no snapshots yet", () => {
+    const { ctx } = setup();
+    seedLoan(ctx);
+    const chart = getLoanSchedule(ctx, "loan-1").schedule!.chart;
+    // Port contract: no snapshot means the balance starts at 0 — the line exists, at 0.
+    expect(chart.actual.map((p) => p.balanceCents)).toEqual([0, 0, 0, 0, 0, 0, 0]);
+  });
+});

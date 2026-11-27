@@ -72,15 +72,40 @@ describe("ledger-transactions", () => {
   });
 
   it("puts transactions in every account, with payees, categories, tags and notes", () => {
-    // The story-14.1 tracer loan is schedule-only: it has terms, not ledger activity.
-    const ledgerAccounts = Object.values(ACCOUNT_KEYS).filter(
-      (k) => k !== ACCOUNT_KEYS.fortnightlyLoan,
-    );
-    expect(new Set(txns.map((t) => t.account))).toEqual(new Set(ledgerAccounts));
+    // Story 14.3: the tracer loan now carries ledger history (the repayment/interest pairs
+    // behind the loan detail's Actual line), so every account has transactions.
+    expect(new Set(txns.map((t) => t.account))).toEqual(new Set(Object.values(ACCOUNT_KEYS)));
     expect(own.some((t) => t.payee !== undefined)).toBe(true);
     expect(own.some((t) => t.category !== undefined)).toBe(true);
     expect(own.some((t) => t.notes !== undefined)).toBe(true);
     expect(own.some((t) => t.tags !== undefined)).toBe(true);
+  });
+
+  it("walks the tracer loan's ledger to the schedule's today figure", () => {
+    // The story-14.3 golden: opening at the borrowed amount, month by month the monthly-
+    // equivalent repayment minus the pure walk's interest, ending at the schedule's still-owed
+    // (59,077,213¢) on the seed's today.
+    const loan = ACCOUNT_KEYS.fortnightlyLoan;
+    const opening = (ex["balance-snapshots.openingCents"] as Record<string, number>)[loan] ?? 0;
+    expect(opening).toBe(-60_000_000);
+    const movement = txns
+      .filter((t) => t.account === loan)
+      .reduce((sum, t) => sum + t.amountCents, 0);
+    expect(opening + movement).toBe(-59_077_213);
+    const closing = (ex["balance-snapshots.closingCents"] as Record<string, number>)[loan];
+    expect(closing).toBe(-59_077_213);
+    // Each of the walk's seven months carries one repayment and one interest row; the
+    // repayment is the same monthly equivalent every time.
+    const loanTxns = txns.filter((t) => t.account === loan);
+    const repayments = loanTxns.filter((t) => t.amountCents > 0);
+    const interests = loanTxns.filter((t) => t.amountCents < 0);
+    expect(repayments.length).toBe(7);
+    expect(interests.length).toBe(7);
+    for (const t of repayments) expect(t.amountCents).toBe(433_333);
+    // The repayment/interest pairs are dated on the walk's months, inside the window.
+    expect(loanTxns.every((t) => t.postedOn >= "2026-01-15" && t.postedOn <= "2026-07-15")).toBe(
+      true,
+    );
   });
 
   it("refers only to payees and tags the classification module creates", () => {
@@ -277,11 +302,8 @@ describe("perf profile", () => {
   it("produces exactly 50,000 transactions across the household's accounts", () => {
     expect(perfTxns).toHaveLength(50_000);
     const accountsInPerf = new Set(perfTxns.map((t) => (t as TransactionCreatedEvent).account));
-    // The tracer loan has no ledger activity in either profile.
-    const ledgerAccounts = Object.values(ACCOUNT_KEYS).filter(
-      (k) => k !== ACCOUNT_KEYS.fortnightlyLoan,
-    );
-    expect(accountsInPerf).toEqual(new Set(ledgerAccounts));
+    // Story 14.3: every account carries activity in either profile, the tracer loan included.
+    expect(accountsInPerf).toEqual(new Set(Object.values(ACCOUNT_KEYS)));
   });
 
   it("serialises identically on every run", () => {

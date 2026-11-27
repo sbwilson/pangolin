@@ -813,7 +813,7 @@ export function createApi(deps: ApiDeps) {
     .get("/api/accounts/:id/loan-schedule", (c) => {
       // Story 14.1: the loan detail's facts, worked from the terms and rate series; a
       // terms-free loan answers 200 with `schedule: null`. The month-by-month rows stay off
-      // the wire until the chart and table (story 14.3).
+      // the wire — story 14.3's chart series go through, the raw schedule never does.
       const { accountId, accountName, schedule } = getLoanSchedule(ctx(c), c.req.param("id"));
       if (schedule === null) return c.json({ accountId, accountName, schedule: null }, 200);
       return c.json(
@@ -833,6 +833,9 @@ export function createApi(deps: ApiDeps) {
             payoffDate: schedule.payoffDate,
             nextDueDate: schedule.nextDueDate,
             interestPaidCents: schedule.interestPaidCents,
+            // The Balance-over-time chart lines (story 14.3): month-end and payoff points
+            // only, never the month-by-month rows.
+            chart: schedule.chart,
             // The entered figures with their splits (story 14.2). The key stays absent with
             // none, so the zero-entry payload is byte-identical to story 14.1's.
             ...(schedule.interestEntries.length === 0

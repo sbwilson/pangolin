@@ -200,6 +200,33 @@ describe("GET /api/accounts/:id/loan-schedule on the seeded world", () => {
     expect(body.schedule.rows).toBeUndefined();
   });
 
+  it("charts the ledger's walk, the projection and the With-extras run", async () => {
+    // Story 14.3: the seeded repayment/interest pairs walk the loan down the pure estimate,
+    // month by month, to the still-owed figure today; the projection runs from there to the
+    // 14.1 payoff; the $10,000.00-a-year cap assumption pays off strictly earlier.
+    const { body } = await get(`/api/accounts/${id()}/loan-schedule`);
+    const chart = body.schedule.chart;
+    expect(chart.actual).toEqual([
+      { date: "2026-01-31", balanceCents: 59_866_667 },
+      { date: "2026-02-28", balanceCents: 59_732_667 },
+      { date: "2026-03-31", balanceCents: 59_597_997 },
+      { date: "2026-04-30", balanceCents: 59_462_654 },
+      { date: "2026-05-31", balanceCents: 59_326_634 },
+      { date: "2026-06-30", balanceCents: 59_189_934 },
+      { date: "2026-07-15", balanceCents: 59_077_213 },
+    ]);
+    expect(chart.projected[0]).toEqual({ date: "2026-07-15", balanceCents: 59_077_213 });
+    expect(chart.projected.at(-1)).toEqual({ date: "2047-04-15", balanceCents: 0 });
+    expect(chart.yearlyExtraCapCents).toBe(10_000_00);
+    expect(chart.withExtras).not.toBeNull();
+    expect(chart.withExtras[0]).toEqual({ date: "2026-07-15", balanceCents: 59_077_213 });
+    expect(chart.withExtras.at(-1)).toEqual({
+      date: chart.payoffWithExtrasDate,
+      balanceCents: 0,
+    });
+    expect((chart.payoffWithExtrasDate ?? "9999") < "2047-04-15").toBe(true);
+  });
+
   it("matches the seed module's own expectations", async () => {
     // The home-loan module's expectations are the generator's contract; the route readback
     // is the loader's. One must equal the other, or the seed file lies about its world.
@@ -329,6 +356,10 @@ describe("loan interest entered from a statement (story 14.2)", () => {
     expect(facts.monthsToPayoff).toBe(255);
     expect(facts.totalInterestCents).toBe(49_943_279);
     expect(facts.interestStillToPayCents).toBe(48_746_789);
+    // Story 14.3: the chart's forward lines restart from the corrected balance too.
+    expect(facts.chart.projected[0]).toEqual({ date: "2026-07-15", balanceCents: 59_161_154 });
+    expect(facts.chart.projected.at(-1)).toEqual({ date: "2047-05-01", balanceCents: 0 });
+    expect(facts.chart.withExtras[0]?.balanceCents).toBe(59_161_154);
     expect(facts.interestEntries).toEqual([
       {
         id: body.entry.id,

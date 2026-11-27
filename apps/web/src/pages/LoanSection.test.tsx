@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api.ts";
@@ -63,7 +63,7 @@ const seededFacts = {
     repaymentCents: 200_000,
     repaymentCadence: "fortnightly",
     comparisonRate: "6.42",
-    yearlyExtraCapCents: null,
+    yearlyExtraCapCents: 10_000_00,
     offsetAccountId: null,
   },
   rateChanges: [
@@ -80,6 +80,26 @@ const seededFacts = {
   payoffDate: "2047-04-15",
   nextDueDate: "2026-07-16",
   interestPaidCents: null,
+  // The seeded loan's Balance-over-time lines (story 14.3): the ledger's walk to today, the
+  // corrected projection to Apr 2047 and the $10,000-a-year-cap assumption to Jun 2045.
+  chart: {
+    actual: [
+      { date: "2026-01-31", balanceCents: 59_866_667 },
+      { date: "2026-06-30", balanceCents: 59_189_934 },
+      { date: "2026-07-15", balanceCents: 59_077_213 },
+    ],
+    projected: [
+      { date: "2026-07-15", balanceCents: 59_077_213 },
+      { date: "2047-04-15", balanceCents: 0 },
+    ],
+    withExtras: [
+      { date: "2026-07-15", balanceCents: 59_077_213 },
+      { date: "2045-06-15", balanceCents: 0 },
+    ],
+    payoffDate: "2047-04-15",
+    payoffWithExtrasDate: "2045-06-15",
+    yearlyExtraCapCents: 10_000_00,
+  },
 } as const;
 
 function renderSection(today = "2026-07-15") {
@@ -178,8 +198,15 @@ describe("LoanSection", () => {
       schedule: seededFacts,
     });
     renderSection();
-    expect(await screen.findByText("Interest you’ve entered")).toBeTruthy();
-    expect(screen.getByText("Add interest from a statement to see the split.")).toBeTruthy();
+    // Only the repayment card asks for the first statement figure; the list says its own piece.
+    const barsCard = await screen.findByTestId("loan-repayment-bars-card");
+    expect(
+      within(barsCard).getByText("Add interest from a statement to see the split."),
+    ).toBeTruthy();
+    expect(screen.getAllByText("Add interest from a statement to see the split.")).toHaveLength(1);
+    expect(
+      screen.getByText("No periods entered yet. Add one below to see its split."),
+    ).toBeTruthy();
     expect(screen.getByText("+ Add from a statement")).toBeTruthy();
   });
 
@@ -280,5 +307,112 @@ describe("LoanSection", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Enter the interest as an amount");
     expect(api.addLoanInterestEntry).not.toHaveBeenCalled();
+  });
+
+  // Story 14.3: the two chart cards, between the tiles and the interest entries.
+  it("charts the balance lines and states the extras assumption", async () => {
+    vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
+      accountId: "loan-1",
+      accountName: "Fortnightly home loan",
+      schedule: seededFacts,
+    });
+    renderSection();
+    await screen.findByTestId("loan-balance-card");
+    expect(screen.getByRole("heading", { name: "Balance over time" })).toBeTruthy();
+    expect(screen.getByText("The line you’re trying to get to zero.")).toBeTruthy();
+    expect(screen.getByText("Actual")).toBeTruthy();
+    expect(screen.getByText("Projected")).toBeTruthy();
+    expect(screen.getByText("With extras")).toBeTruthy();
+    expect(screen.getByText("If you paid extras up to your $10,000 a year cap.")).toBeTruthy();
+    // Both payoff dates are spoken, so the zero line is not colour-only information.
+    const label = screen.getByTestId("loan-balance-chart").getAttribute("aria-label") ?? "";
+    expect(label).toContain("projected paid off Apr 2047");
+    expect(label).toContain("with extras, Jun 2045");
+  });
+
+  it("swaps the balance chart for the balance-by-year table", async () => {
+    vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
+      accountId: "loan-1",
+      accountName: "Fortnightly home loan",
+      schedule: seededFacts,
+    });
+    renderSection();
+    const toggle = await screen.findByTestId("loan-balance-view-toggle");
+    expect(toggle.textContent).toContain("View as table");
+    fireEvent.click(toggle);
+    const table = screen.getByRole("region", { name: "Balance over time by year" });
+    const cells = [...table.querySelectorAll("tbody tr")].map((tr) =>
+      [...tr.querySelectorAll("td")].map((td) => td.textContent ?? ""),
+    );
+    // 2026's row carries the ledger's today figure and the two forward lines' year ends.
+    expect(cells[0]).toEqual(["$590,772.13", "$590,772.13", "$590,772.13"]);
+    expect(cells.at(-1)).toEqual(["", "$0.00", ""]); // 2047: the plain payoff
+    expect(table.textContent).toContain("Paid off Apr 2047 · with extras Jun 2045.");
+  });
+
+  it("draws only Actual and Projected when the terms record no extras cap", async () => {
+    vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
+      accountId: "loan-1",
+      accountName: "Fortnightly home loan",
+      schedule: {
+        ...seededFacts,
+        terms: { ...seededFacts.terms, yearlyExtraCapCents: null },
+        chart: {
+          ...seededFacts.chart,
+          withExtras: null,
+          payoffWithExtrasDate: null,
+          yearlyExtraCapCents: null,
+        },
+      },
+    });
+    renderSection();
+    await screen.findByTestId("loan-balance-card");
+    expect(screen.getByText("Actual")).toBeTruthy();
+    expect(screen.getByText("Projected")).toBeTruthy();
+    expect(screen.queryByText("With extras")).toBeNull();
+    expect(screen.queryByText(/a year cap/)).toBeNull();
+    expect(screen.getByTestId("loan-balance-chart").getAttribute("aria-label")).not.toContain(
+      "extras",
+    );
+  });
+
+  it("draws one bar per entered quarter, and none before the first entry", async () => {
+    const user = userEvent.setup();
+    // The first read carries the entered quarter; the refetch after the removal carries none.
+    vi.mocked(api.fetchLoanSchedule)
+      .mockResolvedValueOnce({
+        accountId: "loan-1",
+        accountName: "Fortnightly home loan",
+        schedule: {
+          ...seededFacts,
+          interestPaidCents: 900_000,
+          interestEntries: [quarterEntry],
+        },
+      })
+      .mockResolvedValueOnce({
+        accountId: "loan-1",
+        accountName: "Fortnightly home loan",
+        schedule: seededFacts,
+      });
+    vi.mocked(api.deleteLoanInterestEntry).mockResolvedValue(undefined);
+    renderSection();
+    const barsCard = await screen.findByTestId("loan-repayment-bars-card");
+    expect(screen.getByRole("heading", { name: "Where your repayments went" })).toBeTruthy();
+    expect(screen.getByTestId("loan-repayment-bars-chart").getAttribute("aria-label")).toBe(
+      "Where your repayments went: 1 quarter with an entered figure (Jun 26), " +
+        "$3,000.00 principal and $9,000.00 interest.",
+    );
+    expect(screen.queryByText("Add interest from a statement to see the split.")).toBeNull();
+    // AC 2: removing the figure takes the card back to the message, with no canvas left.
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await vi.waitFor(() =>
+      expect(api.deleteLoanInterestEntry).toHaveBeenCalledWith("loan-1", "e-2"),
+    );
+    await vi.waitFor(() =>
+      expect(
+        within(barsCard).getByText("Add interest from a statement to see the split."),
+      ).toBeTruthy(),
+    );
+    expect(screen.queryByTestId("loan-repayment-bars-chart")).toBeNull();
   });
 });

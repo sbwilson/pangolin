@@ -165,3 +165,117 @@ test("an unknown account shows not found", async ({ page }) => {
   await page.goto("/accounts/no-such-account");
   await expect(page.getByText("Account not found")).toBeVisible();
 });
+
+// Story 14.3: the loan detail's Balance-over-time card and the repayment split the entered
+// interest earns. Figures come from the API rather than being written out twice.
+interface ApiLoanSchedule {
+  schedule: {
+    stillOwedCents: number;
+    payoffDate: string;
+    interestEntries?: { periodStart: string; interestCents: number; principalCents: number }[];
+    chart: {
+      actual: { date: string; balanceCents: number }[];
+      payoffDate: string;
+      payoffWithExtrasDate: string | null;
+    };
+  } | null;
+}
+
+/** `2047-04-15` -> `Apr 2047`, the label the payoff markers carry. */
+const monthYear = (day: string) => `${MONTHS[Number(day.slice(5, 7)) - 1]} ${day.slice(0, 4)}`;
+
+/** A literal to match on, for labels that contain `$` and `(0)`. */
+const literal = (text: string) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+
+test("the seeded loan charts its balance lines, and an entered quarter draws one bar", async ({
+  page,
+}) => {
+  await signInWithPassword(page, loadAccount());
+  const list = await page.request.get("/api/accounts");
+  const accounts = ((await list.json()) as { accounts: ApiAccount[] }).accounts;
+  // The tracer loan is the one whose schedule the projection can walk; the Joint loan is
+  // terms-free on purpose.
+  let loan: ApiAccount | undefined;
+  for (const candidate of accounts.filter((a) => a.type === "home_loan")) {
+    const res = await page.request.get(`/api/accounts/${candidate.id}/loan-schedule`);
+    if (((await res.json()) as ApiLoanSchedule).schedule !== null) {
+      loan = candidate;
+      break;
+    }
+  }
+  expect(loan, "a loan with terms and a starting rate").toBeDefined();
+  if (loan === undefined) return;
+  const scheduleUrl = `/api/accounts/${loan.id}/loan-schedule`;
+  const facts = async (): Promise<ApiLoanSchedule> =>
+    (await (await page.request.get(scheduleUrl)).json()) as ApiLoanSchedule;
+  const before = await facts();
+  expect(before.schedule, "the seeded loan has a schedule").not.toBeNull();
+  const chart = before.schedule?.chart as NonNullable<ApiLoanSchedule["schedule"]>["chart"];
+  expect(before.schedule?.interestEntries ?? [], "nothing entered yet").toHaveLength(0);
+
+  await page.goto(`/accounts/${loan.id}`);
+  const card = page.getByTestId("loan-balance-card");
+  await expect(card.getByText("The line you’re trying to get to zero.")).toBeVisible();
+  await expect(card.getByText("Actual", { exact: true })).toBeVisible();
+  await expect(card.getByText("Projected", { exact: true })).toBeVisible();
+  // The seed records a $10,000.00 a year cap, so the assumption line is drawn and captioned.
+  await expect(card.getByText("With extras", { exact: true })).toBeVisible();
+  await expect(card.getByText(/a year cap/)).toBeVisible();
+  const canvas = page.getByTestId("loan-balance-chart");
+  await expect(canvas).toHaveAttribute(
+    "aria-label",
+    literal(`projected paid off ${monthYear(chart.payoffDate)}`),
+  );
+  if (chart.payoffWithExtrasDate !== null) {
+    await expect(canvas).toHaveAttribute(
+      "aria-label",
+      literal(`with extras, ${monthYear(chart.payoffWithExtrasDate)}`),
+    );
+  }
+
+  // Table mode carries the same numbers: the ledger's last month-end is what is owed today.
+  await page.getByTestId("loan-balance-view-toggle").click();
+  const table = page.getByRole("region", { name: "Balance over time by year" });
+  await expect(table).toBeVisible();
+  const owedToday = chart.actual[chart.actual.length - 1] as { balanceCents: number };
+  await expect(table.locator("tbody tr").first()).toContainText(
+    MONEY.format(owedToday.balanceCents / 100),
+  );
+  await expect(table.locator("tbody tr").last()).toContainText(MONEY.format(0));
+  await expect(table.getByText(`Paid off ${monthYear(chart.payoffDate)}`)).toBeVisible();
+  await page.getByTestId("loan-balance-view-toggle").click();
+  await expect(canvas).toBeVisible();
+
+  // Nothing entered yet: the repayment card has nothing to split and says so (story 14.3's AC).
+  const barsCard = page.getByTestId("loan-repayment-bars-card");
+  await expect(barsCard.getByText("Add interest from a statement to see the split.")).toBeVisible();
+  // Enter one quarter off a statement (story 14.2's form): exactly that quarter gets a bar.
+  const bars = page.getByTestId("loan-repayment-bars-chart");
+  await expect(bars).toHaveCount(0);
+  await page.getByText("+ Add from a statement").click();
+  await page.getByLabel("Period start").fill("2026-04-01");
+  await page.getByLabel("Period end").fill("2026-06-30");
+  await page.getByLabel("Interest from the statement").fill("9000");
+  await page.getByRole("button", { name: "Add" }).click();
+  await expect(bars).toBeVisible();
+  await expect(barsCard.getByText("Add interest from a statement to see the split.")).toHaveCount(
+    0,
+  );
+  const after = await facts();
+  const entries = after.schedule?.interestEntries ?? [];
+  expect(entries).toHaveLength(1);
+  const entered = entries[0] as { interestCents: number; principalCents: number };
+  expect(entered.interestCents).toBe(900_000);
+  // The canvas names the one quarter and the split the server worked out.
+  await expect(bars).toHaveAttribute(
+    "aria-label",
+    literal(
+      `1 quarter with an entered figure (Jun 26), ${MONEY.format(entered.principalCents / 100)} ` +
+        `principal and ${MONEY.format(entered.interestCents / 100)} interest.`,
+    ),
+  );
+  // AC 2: removing the figure puts the message back and takes the canvas away with it.
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(bars).toHaveCount(0);
+  await expect(barsCard.getByText("Add interest from a statement to see the split.")).toBeVisible();
+});

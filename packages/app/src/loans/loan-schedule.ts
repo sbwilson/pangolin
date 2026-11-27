@@ -32,6 +32,29 @@ export interface LoanInterestEntryView {
   readonly source: LoanInterestSource;
 }
 
+/** One chart point (story 14.3): the day, and the balance owed then as a positive number. */
+export interface LoanChartPoint {
+  readonly date: string;
+  readonly balanceCents: number;
+}
+
+/**
+ * The loan detail's Balance-over-time lines (story 14.3), all as positive balances owed:
+ * `actual` walks the ledger's month-end snapshots from the loan's start (or the first snapshot)
+ * to today; `projected` follows the 14.2 corrected walk from today to payoff (empty once the
+ * loan is paid off); `withExtras` assumes extras up to the terms' yearly cap and is null when
+ * no cap is recorded. Both payoff dates ride the zero line.
+ */
+export interface LoanChart {
+  readonly actual: readonly LoanChartPoint[];
+  readonly projected: readonly LoanChartPoint[];
+  readonly withExtras: readonly LoanChartPoint[] | null;
+  readonly payoffDate: string;
+  readonly payoffWithExtrasDate: string | null;
+  /** What With-extras assumes, for the caption; null when the terms record no cap. */
+  readonly yearlyExtraCapCents: number | null;
+}
+
 /** The loan's projected figures, present only when its terms and starting rate are recorded. */
 export interface LoanProjection {
   readonly terms: LoanTermsRow;
@@ -73,6 +96,8 @@ export interface LoanProjection {
   readonly interestPaidCents: number | null;
   /** The entered interest figures, oldest period first, each with its split (14.2). */
   readonly interestEntries: readonly LoanInterestEntryView[];
+  /** The Balance-over-time chart's lines (story 14.3). */
+  readonly chart: LoanChart;
 }
 
 /**
@@ -167,6 +192,75 @@ function balanceOnOrBefore(
 function wholeMonths(from: PlainDate, to: PlainDate): number {
   const months = (to.year - from.year) * 12 + (to.month - from.month);
   return to.day < from.day ? months - 1 : months;
+}
+
+/** The last day of a calendar month. */
+function endOfMonth(month: Temporal.PlainYearMonth): PlainDate {
+  return month.toPlainDate({ day: month.daysInMonth });
+}
+
+/**
+ * A walk's month-end points for the chart: the balance on `fromDay`, then on every month-end
+ * after it and before `payoffDay`, and finally the payoff day itself. `balanceAt` says what
+ * the walk owed on a day; the line runs from `fromDay`'s figure down to zero.
+ */
+function walkMonthEnds(
+  balanceAt: (day: PlainDate) => number,
+  fromDay: PlainDate,
+  payoffDay: PlainDate,
+): LoanChartPoint[] {
+  const points: LoanChartPoint[] = [{ date: fromDay.toString(), balanceCents: balanceAt(fromDay) }];
+  let month = fromDay.toPlainYearMonth();
+  for (;;) {
+    const end = endOfMonth(month);
+    if (
+      Temporal.PlainDate.compare(end, fromDay) > 0 &&
+      Temporal.PlainDate.compare(end, payoffDay) < 0
+    ) {
+      points.push({ date: end.toString(), balanceCents: balanceAt(end) });
+    }
+    if (Temporal.PlainDate.compare(end, payoffDay) >= 0) break;
+    month = month.add({ months: 1 });
+  }
+  const last = points[points.length - 1] as LoanChartPoint;
+  if (last.date !== payoffDay.toString()) {
+    points.push({ date: payoffDay.toString(), balanceCents: balanceAt(payoffDay) });
+  }
+  return points;
+}
+
+/**
+ * The ledger's month-end balances, from the loan's start (or its first visible snapshot,
+ * whichever is later) to today, negated — liabilities are stored negative and the chart plots
+ * what is owed (story 14.3). The last point is today.
+ */
+function actualMonthEnds(
+  ctx: UseCaseContext,
+  repos: ReadRepos,
+  accountId: string,
+  loanStart: PlainDate,
+  today: PlainDate,
+): LoanChartPoint[] {
+  const snapshots = repos.balanceSnapshots.listVisible(ctx.viewer, accountId);
+  // `listVisible` answers newest first; the oldest is where the visible ledger history starts.
+  const oldest = snapshots.at(-1)?.asOf;
+  const firstDay = oldest === undefined ? loanStart : parseDate(oldest);
+  const fromDay = Temporal.PlainDate.compare(firstDay, loanStart) > 0 ? firstDay : loanStart;
+  if (Temporal.PlainDate.compare(fromDay, today) > 0) return [];
+  const owedOn = (day: PlainDate): number => {
+    const balanceCents = repos.balanceSnapshots.balanceAsOf(ctx.viewer, accountId, day.toString());
+    return Math.max(0, -(balanceCents ?? 0));
+  };
+  const points: LoanChartPoint[] = [];
+  let month = fromDay.toPlainYearMonth();
+  for (;;) {
+    const end = endOfMonth(month);
+    const day = Temporal.PlainDate.compare(end, today) >= 0 ? today : end;
+    points.push({ date: day.toString(), balanceCents: owedOn(day) });
+    if (Temporal.PlainDate.compare(day, today) >= 0) break;
+    month = month.add({ months: 1 });
+  }
+  return points;
 }
 
 /** `loans.getLoanSchedule`: a visible loan's terms amortised, or a terms-absent result. */
@@ -367,6 +461,77 @@ function buildSchedule(
     };
   });
 
+  // Story 14.3: the Balance-over-time lines. What the walk owed on `day` follows the 14.2
+  // composite: the pure rows ahead of an entered period, the anchored balance held through it,
+  // the restart's rows after it.
+  const owedOnDay = (day: PlainDate): number => {
+    if (anchor === null || Temporal.PlainDate.compare(day, parseDate(anchor.periodStart)) < 0) {
+      return balanceOnOrBefore(schedule.rows, day, terms.borrowedCents);
+    }
+    if (Temporal.PlainDate.compare(day, parseDate(anchor.periodEnd)) > 0) {
+      return balanceOnOrBefore(restart === null ? [] : restart.rows, day, anchorBalance);
+    }
+    return anchorBalance;
+  };
+  // A paid-off loan has no forward series: the payoff label rides the zero line at `payoffDate`.
+  const projected = stillOwedCents === 0 ? [] : walkMonthEnds(owedOnDay, today, payoffDay);
+  // With extras (Open Q1, cap variant): the domain walk from today's balance, paying
+  // `yearlyExtraCapCents ÷ 12` (half-even) extra each month. It starts on the month after
+  // today so its repayments land in the same months as the projected walk's — today's figure
+  // already reflects today's scheduled payment — and stops when the terms record no cap.
+  let withExtras: LoanChartPoint[] | null = null;
+  let payoffWithExtrasDate: string | null = null;
+  if (terms.yearlyExtraCapCents !== null && stillOwedCents > 0) {
+    const extraRepaymentCents = new Decimal(terms.yearlyExtraCapCents)
+      .dividedBy(12)
+      .toDecimalPlaces(0, Decimal.ROUND_HALF_EVEN)
+      .toNumber();
+    const extrasStart = today.add({ months: 1 });
+    let extrasRate = currentRate;
+    const extrasChanges: MortgageRateChange[] = [];
+    for (const row of rateRows) {
+      if (row.effectiveFrom >= extrasStart.toString()) {
+        extrasChanges.push({
+          effectiveFrom: parseDate(row.effectiveFrom),
+          annualRatePercent: row.rate,
+        });
+      } else {
+        extrasRate = row.rate;
+      }
+    }
+    try {
+      const extras = mortgageSchedule({
+        principalCents: stillOwedCents,
+        annualRatePercent: extrasRate,
+        monthlyRepaymentCents,
+        offsetCents: 0,
+        extraRepaymentCents,
+        startDate: extrasStart,
+        ...(extrasChanges.length === 0 ? {} : { rateChanges: extrasChanges }),
+      });
+      withExtras = walkMonthEnds(
+        (day) => balanceOnOrBefore(extras.rows, day, stillOwedCents),
+        today,
+        extras.payoffDate,
+      );
+      payoffWithExtrasDate = extras.payoffDate.toString();
+    } catch (error) {
+      // The same data-problem guard as the walks above.
+      if (error instanceof RangeError) {
+        throw new AppError("Validation", error.message);
+      }
+      throw error;
+    }
+  }
+  const chart: LoanChart = {
+    actual: actualMonthEnds(ctx, repos, account.id, startDate, today),
+    projected,
+    withExtras,
+    payoffDate: payoffDay.toString(),
+    payoffWithExtrasDate,
+    yearlyExtraCapCents: terms.yearlyExtraCapCents,
+  };
+
   return {
     accountId: account.id,
     accountName: account.name,
@@ -385,6 +550,7 @@ function buildSchedule(
       nextDueDate: nextDueDateAfter(terms.repaymentCadence, startDate, today).toString(),
       interestPaidCents,
       interestEntries,
+      chart,
     },
   };
 }

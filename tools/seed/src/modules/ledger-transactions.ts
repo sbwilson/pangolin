@@ -1,7 +1,7 @@
 // The seed's day-to-day ledger: about 12 months of salaries, bills, groceries and card spending
 // built from merchant and bill templates, plus a holiday and each person's private account.
 // Transfers between accounts and hidden names are `transfers-and-privacy`'s.
-import { allocate, cents } from "@pangolin/shared";
+import { allocate, cents, Decimal } from "@pangolin/shared";
 import { type PlainDate, Temporal } from "@pangolin/shared/temporal";
 import type { SeedModule } from "../module.ts";
 import type { Rng } from "../rng.ts";
@@ -17,6 +17,13 @@ import {
   type Window,
   windowOf,
 } from "./dates.ts";
+import {
+  HOME_LOAN_BORROWED_CENTS,
+  HOME_LOAN_MONTHLY_EQUIVALENT_CENTS,
+  HOME_LOAN_START_BEFORE_MONTHS,
+  HOME_LOAN_START_RATE,
+  HOME_LOAN_TODAY_RATE,
+} from "./home-loan.ts";
 
 /** A transaction before it has a key; the module sorts the drafts by date and then keys them. */
 interface Draft {
@@ -225,6 +232,42 @@ export const ledgerTransactions: SeedModule = {
         account: ACCOUNT_KEYS.homeLoan,
         postedOn: date,
         amountCents: -amountBetween(rng, 215_000, 225_000),
+        description: "Interest charged",
+        category: cat("Financial", "Interest charges"),
+      });
+    }
+
+    // --- The tracer loan's ledger history (story 14.3): each month of the pure estimate walk
+    // posts its repayment and interest on the loan, so the loan detail's Actual line walks
+    // down from the borrowed amount and the snapshot chain ends at the schedule's today
+    // figure. The walk mirrors `mortgageSchedule` — balance × rate ÷ 1200, half-even cents —
+    // because the seed package does not depend on @pangolin/domain.
+    const tracerStart = world.today.subtract({ months: HOME_LOAN_START_BEFORE_MONTHS });
+    let tracerBalance = HOME_LOAN_BORROWED_CENTS;
+    for (let month = 1; month <= 12; month++) {
+      const due = tracerStart.add({ months: month - 1 });
+      if (Temporal.PlainDate.compare(due, world.today) > 0) break;
+      const rate =
+        Temporal.PlainDate.compare(due, world.today) >= 0
+          ? HOME_LOAN_TODAY_RATE
+          : HOME_LOAN_START_RATE;
+      const interestCents = new Decimal(tracerBalance)
+        .times(rate)
+        .dividedBy(1200)
+        .toDecimalPlaces(0, Decimal.ROUND_HALF_EVEN)
+        .toNumber();
+      tracerBalance -= HOME_LOAN_MONTHLY_EQUIVALENT_CENTS - interestCents;
+      if (!inWindow(w, due)) continue;
+      push({
+        account: ACCOUNT_KEYS.fortnightlyLoan,
+        postedOn: due,
+        amountCents: HOME_LOAN_MONTHLY_EQUIVALENT_CENTS,
+        description: "Repayment received",
+      });
+      push({
+        account: ACCOUNT_KEYS.fortnightlyLoan,
+        postedOn: due,
+        amountCents: -interestCents,
         description: "Interest charged",
         category: cat("Financial", "Interest charges"),
       });
