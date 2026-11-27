@@ -24,6 +24,7 @@ covers = ["LP-1", "LP-4"]
 after = [1]
 hitl = false
 risk = "medium"
+refine = true
 unknown = "Statement periods arrive as quarters or months and may not align with one another; the split bars group by entered period."
 
 [[entry]]
