@@ -41,7 +41,9 @@ export const homeLoan: SeedModule = {
       repaymentCadence: "fortnightly",
       comparisonRate: "6.42",
       yearlyExtraCapCents: HOME_LOAN_YEARLY_EXTRA_CAP_CENTS,
-      offsetAccount: null,
+      // Story 14.4: the tracer loan's balance is netted against the Joint offset, whose
+      // ledger history the ledger module writes — so the projection carries a real offset.
+      offsetAccount: ACCOUNT_KEYS.offset,
     };
     const rateChanges: LoanRateChangeCreatedEvent[] = [
       {

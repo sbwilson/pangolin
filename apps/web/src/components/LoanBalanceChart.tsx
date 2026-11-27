@@ -34,8 +34,26 @@ const getBorderColor = () => token("--border", "#E3D6C5");
 const lastPoint = (points: readonly LoanChartPoint[]): LoanChartPoint | undefined =>
   points[points.length - 1];
 
+/**
+ * The thin "With extras" line to draw (story 14.4): what-if points replace the GET's
+ * cap-assumption line and the marker dates off their last point; nulls fall back to the GET.
+ * Shared with the table so chart and table always present the same numbers.
+ */
+export function extrasLine(
+  chart: LoanScheduleChart,
+  extrasOverride?: readonly LoanChartPoint[] | null,
+): { points: readonly LoanChartPoint[] | null; payoffDate: string | null } {
+  if (extrasOverride !== undefined && extrasOverride !== null && extrasOverride.length > 0) {
+    return { points: extrasOverride, payoffDate: lastPoint(extrasOverride)?.date ?? null };
+  }
+  return { points: chart.withExtras, payoffDate: chart.payoffWithExtrasDate };
+}
+
 /** The spoken headline for the canvas's `aria-label`: only the lines that exist are named. */
-export function loanBalanceAriaLabel(chart: LoanScheduleChart): string {
+export function loanBalanceAriaLabel(
+  chart: LoanScheduleChart,
+  extrasOverride?: readonly LoanChartPoint[] | null,
+): string {
   const actual = lastPoint(chart.actual);
   if (chart.projected.length === 0) {
     return `Balance over time: paid off ${monthYear(chart.payoffDate)}.`;
@@ -44,8 +62,9 @@ export function loanBalanceAriaLabel(chart: LoanScheduleChart): string {
     `Balance over time: ${formatWholeDollars(actual?.balanceCents ?? 0)} today`,
     `projected paid off ${monthYear(chart.payoffDate)}`,
   ];
-  if (chart.withExtras !== null && chart.payoffWithExtrasDate !== null) {
-    parts.push(`with extras, ${monthYear(chart.payoffWithExtrasDate)}`);
+  const extras = extrasLine(chart, extrasOverride);
+  if (extras.points !== null && extras.payoffDate !== null) {
+    parts.push(`with extras, ${monthYear(extras.payoffDate)}`);
   }
   return `${parts.join("; ")}.`;
 }
@@ -59,14 +78,16 @@ export function loanBalanceAriaLabel(chart: LoanScheduleChart): string {
 export function buildLoanBalanceOption(
   chart: LoanScheduleChart,
   today: string,
+  extrasOverride?: readonly LoanChartPoint[] | null,
 ): echarts.EChartsOption {
-  const hasExtras = chart.withExtras !== null && chart.withExtras.length > 0;
+  const extras = extrasLine(chart, extrasOverride);
+  const hasExtras = extras.points !== null && extras.points.length > 0;
   const hasProjected = chart.projected.length > 0;
   const dates = [
     ...new Set([
       ...chart.actual.map((p) => p.date),
       ...chart.projected.map((p) => p.date),
-      ...(hasExtras ? chart.withExtras.map((p) => p.date) : []),
+      ...(extras.points ?? []).map((p) => p.date),
     ]),
   ].sort();
   const seriesFor = (points: readonly LoanChartPoint[]): (number | null)[] => {
@@ -128,17 +149,17 @@ export function buildLoanBalanceOption(
       },
     });
   }
-  if (hasExtras && chart.withExtras !== null) {
+  if (hasExtras && extras.points !== null) {
     series.push({
       type: "line",
       name: "With extras",
-      data: seriesFor(chart.withExtras),
+      data: seriesFor(extras.points),
       showSymbol: false,
       smooth: false,
       connectNulls: true,
       lineStyle: { color: getForegroundColor(), width: 1.25 },
       itemStyle: { color: getForegroundColor() },
-      ...(chart.payoffWithExtrasDate === null
+      ...(extras.payoffDate === null
         ? {}
         : {
             markPoint: {
@@ -148,11 +169,11 @@ export function buildLoanBalanceOption(
               label: {
                 show: true,
                 position: "left",
-                formatter: `With extras ${monthYear(chart.payoffWithExtrasDate)}`,
+                formatter: `With extras ${monthYear(extras.payoffDate)}`,
                 color: getForegroundColor(),
                 fontSize: 11,
               },
-              data: [{ name: "With extras", coord: [chart.payoffWithExtrasDate, 0] }],
+              data: [{ name: "With extras", coord: [extras.payoffDate, 0] }],
             },
           }),
     });
@@ -203,10 +224,15 @@ export function buildLoanBalanceOption(
 export interface LoanBalanceChartProps {
   readonly chart: LoanScheduleChart;
   readonly today: string;
+  /**
+   * Story 14.4: the what-if extras answer's month-end points. They replace the GET's thin
+   * "With extras" cap assumption until the inputs clear; null or empty restores it.
+   */
+  readonly extrasOverride?: readonly LoanChartPoint[] | null | undefined;
 }
 
 /** The projection canvas. jsdom has no canvas, so init is skipped there, as in the other charts. */
-export function LoanBalanceCanvas({ chart, today }: LoanBalanceChartProps) {
+export function LoanBalanceCanvas({ chart, today, extrasOverride }: LoanBalanceChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartInstanceRef = useRef<echarts.ECharts | null>(null);
 
@@ -233,7 +259,10 @@ export function LoanBalanceCanvas({ chart, today }: LoanBalanceChartProps) {
           height,
         });
       }
-      chartInstanceRef.current.setOption(buildLoanBalanceOption(chart, today), true);
+      chartInstanceRef.current.setOption(
+        buildLoanBalanceOption(chart, today, extrasOverride),
+        true,
+      );
       handleResize = () => chartInstanceRef.current?.resize();
       window.addEventListener("resize", handleResize);
     } catch {
@@ -243,7 +272,7 @@ export function LoanBalanceCanvas({ chart, today }: LoanBalanceChartProps) {
     return () => {
       if (handleResize) window.removeEventListener("resize", handleResize);
     };
-  }, [chart, today]);
+  }, [chart, today, extrasOverride]);
 
   useEffect(() => {
     return () => {
@@ -257,7 +286,7 @@ export function LoanBalanceCanvas({ chart, today }: LoanBalanceChartProps) {
       ref={containerRef}
       className="h-72 w-full"
       role="img"
-      aria-label={loanBalanceAriaLabel(chart)}
+      aria-label={loanBalanceAriaLabel(chart, extrasOverride)}
       data-testid="loan-balance-chart"
     />
   );
@@ -281,13 +310,18 @@ function LegendSwatch({ dash, color }: { dash: string; color: string }) {
   );
 }
 
+/** True when story 14.4's what-if points are driving the thin line, not the GET's cap run. */
+const overridden = (extrasOverride?: readonly LoanChartPoint[] | null): boolean =>
+  extrasOverride !== undefined && extrasOverride !== null && extrasOverride.length > 0;
+
 /** The card: title, sub-line, legend, canvas (or the year table), and the extras caption.
  * Phones get the table directly, as the net-worth trend and the Sankey card do. */
-export function LoanBalanceChart({ chart, today }: LoanBalanceChartProps) {
+export function LoanBalanceChart({ chart, today, extrasOverride }: LoanBalanceChartProps) {
   const isPhone = useIsPhone();
   const [showTable, setShowTable] = useState(false);
   const tableMode = isPhone || showTable;
-  const hasExtras = chart.withExtras !== null && chart.withExtras.length > 0;
+  const extras = extrasLine(chart, extrasOverride);
+  const hasExtras = extras.points !== null && extras.points.length > 0;
   const hasProjected = chart.projected.length > 0;
 
   return (
@@ -331,13 +365,15 @@ export function LoanBalanceChart({ chart, today }: LoanBalanceChartProps) {
         )}
       </div>
       {tableMode ? (
-        <LoanBalanceTable chart={chart} />
+        <LoanBalanceTable chart={chart} extrasOverride={extrasOverride} />
       ) : (
         <div className="mt-2">
-          <LoanBalanceCanvas chart={chart} today={today} />
+          <LoanBalanceCanvas chart={chart} today={today} extrasOverride={extrasOverride} />
         </div>
       )}
-      {hasExtras && chart.yearlyExtraCapCents !== null && (
+      {/* The cap assumption caption belongs to the GET's line only; while the what-if card's
+          typed extras drive the thin line, that card carries its own cap caption. */}
+      {hasExtras && chart.yearlyExtraCapCents !== null && !overridden(extrasOverride) && (
         <p className="m-0 mt-2 text-xs text-muted-foreground">
           If you paid extras up to your {formatWholeDollars(chart.yearlyExtraCapCents)} a year cap.
         </p>

@@ -12,6 +12,10 @@ vi.mock("../api.ts", async (importOriginal) => ({
   fetchLoanSchedule: vi.fn(),
   addLoanInterestEntry: vi.fn(),
   deleteLoanInterestEntry: vi.fn(),
+  fetchLoanWhatIf: vi.fn(),
+  fetchAccount: vi.fn(),
+  fetchAccountBalance: vi.fn(),
+  fetchInstitutions: vi.fn(),
 }));
 
 afterEach(cleanup);
@@ -414,5 +418,145 @@ describe("LoanSection", () => {
       ).toBeTruthy(),
     );
     expect(screen.queryByTestId("loan-repayment-bars-chart")).toBeNull();
+  });
+
+  // Story 14.4: the compute-only scenario cards, and the extras answer that redraws the
+  // chart's thin line and the Paid off tile while the typing lasts.
+  const extrasAnswer = {
+    accountId: "loan-1",
+    baseline: {
+      payoffDate: "2047-04-15",
+      monthsToPayoff: 230,
+      interestStillToPayCents: 48_508_468,
+    },
+    extras: {
+      payoffDate: "2042-07-15",
+      monthsToPayoff: 192,
+      interestStillToPayCents: 40_000_000,
+      monthsSooner: 53,
+      interestSavedCents: 8_349_800,
+      capped: false,
+      usedThisFyCents: 900_000,
+      capCents: 10_000_00,
+      points: [
+        { date: "2026-07-15", balanceCents: 59_077_213 },
+        { date: "2042-07-15", balanceCents: 0 },
+      ],
+    },
+    offset: null,
+  };
+
+  it("answers typed extras across the card, the tile and the chart line", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
+      accountId: "loan-1",
+      accountName: "Fortnightly home loan",
+      schedule: seededFacts,
+    });
+    vi.mocked(api.fetchLoanWhatIf).mockResolvedValue(extrasAnswer);
+    renderSection();
+    const card = await screen.findByTestId("loan-what-if-card");
+    expect(within(card).getByText("Try it out. Nothing here is saved.")).toBeTruthy();
+    await user.type(screen.getByLabelText("Extra every month"), "500");
+    await vi.waitFor(() =>
+      expect(api.fetchLoanWhatIf).toHaveBeenCalledWith("loan-1", { extraPerPeriodCents: 50_000 }),
+    );
+    // The card answers over the baseline, and names the cap it stays under.
+    expect(await within(card).findByText("Jul 2042")).toBeTruthy();
+    expect(within(card).getByText("4 years 5 months sooner than Apr 2047")).toBeTruthy();
+    expect(within(card).getByText("$83,498")).toBeTruthy();
+    expect(within(card).getByText("Your contract caps extras at $10,000 a year.")).toBeTruthy();
+    // Q2-B: the Paid off tile carries the scenario payoff beside the projection's.
+    expect(screen.getByText("· Jul 2042 with your extras")).toBeTruthy();
+    // And the thin line follows the scenario's points, retiring the cap-assumption caption.
+    const canvas = await screen.findByTestId("loan-balance-chart");
+    await vi.waitFor(() =>
+      expect(canvas.getAttribute("aria-label")).toContain("with extras, Jul 2042"),
+    );
+    expect(screen.queryByText(/a year cap/)).toBeNull();
+  });
+
+  it("clearing the inputs hands the line back to the cap assumption and the tile to the plan", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
+      accountId: "loan-1",
+      accountName: "Fortnightly home loan",
+      schedule: seededFacts,
+    });
+    vi.mocked(api.fetchLoanWhatIf).mockResolvedValue(extrasAnswer);
+    renderSection();
+    await screen.findByTestId("loan-what-if-card");
+    await user.type(screen.getByLabelText("Extra every month"), "500");
+    await vi.waitFor(() => expect(screen.getByText("· Jul 2042 with your extras")).toBeTruthy());
+    fireEvent.change(screen.getByLabelText("Extra every month"), { target: { value: "" } });
+    await vi.waitFor(() => expect(screen.queryByText("· Jul 2042 with your extras")).toBeNull());
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("loan-balance-chart").getAttribute("aria-label")).toContain(
+        "with extras, Jun 2045",
+      ),
+    );
+    expect(screen.getByText("If you paid extras up to your $10,000 a year cap.")).toBeTruthy();
+  });
+
+  it("shows the server’s refusal when the one-off has no date", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
+      accountId: "loan-1",
+      accountName: "Fortnightly home loan",
+      schedule: seededFacts,
+    });
+    vi.mocked(api.fetchLoanWhatIf).mockRejectedValue(
+      new ApiError(400, "Validation", "A one-off extra needs the date it is paid on"),
+    );
+    renderSection();
+    const card = await screen.findByTestId("loan-what-if-card");
+    await user.type(screen.getByLabelText("One-off extra"), "5000");
+    expect(
+      await within(card).findByText("A one-off extra needs the date it is paid on"),
+    ).toBeTruthy();
+  });
+
+  it("mounts the offset card only when the terms link an offset account", async () => {
+    vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
+      accountId: "loan-1",
+      accountName: "Fortnightly home loan",
+      schedule: seededFacts,
+    });
+    renderSection();
+    await screen.findByTestId("loan-what-if-card");
+    expect(screen.queryByTestId("loan-offset-card")).toBeNull();
+
+    cleanup();
+    vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
+      accountId: "loan-1",
+      accountName: "Fortnightly home loan",
+      schedule: {
+        ...seededFacts,
+        terms: { ...seededFacts.terms, offsetAccountId: "offset-1" },
+      },
+    });
+    vi.mocked(api.fetchAccount).mockResolvedValue({ id: "offset-1", institutionId: "i1" } as never);
+    vi.mocked(api.fetchAccountBalance).mockResolvedValue(3_050_000);
+    vi.mocked(api.fetchInstitutions).mockResolvedValue([{ id: "i1", name: "CommBank" }]);
+    vi.mocked(api.fetchLoanWhatIf).mockResolvedValue({
+      ...extrasAnswer,
+      extras: null,
+      offset: {
+        payoffDate: "2047-04-15",
+        monthsToPayoff: 256,
+        interestStillToPayCents: 49_944_700,
+        monthsSooner: -29,
+        interestSavedCents: -9_944_700,
+      },
+    });
+    renderSection();
+    const offsetCard = await screen.findByTestId("loan-offset-card");
+    expect(
+      await within(offsetCard).findByText("Offset · CommBank · $30,500.00 today"),
+    ).toBeTruthy();
+    await vi.waitFor(() =>
+      expect(api.fetchLoanWhatIf).toHaveBeenCalledWith("loan-1", { offsetCents: 0 }),
+    );
+    expect(await within(offsetCard).findByText("$99,447")).toBeTruthy();
   });
 });

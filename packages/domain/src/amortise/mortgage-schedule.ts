@@ -36,6 +36,13 @@ export interface MortgageScheduleInput {
   readonly offsetCents?: number;
   /** Principal-only repayment applied after the scheduled one each month. Defaults to 0. */
   readonly extraRepaymentCents?: number;
+  /**
+   * A one-off principal-only extra (story 14.4): applied once, on the walk row whose calendar
+   * month contains `effectiveFrom`, together with `extraRepaymentCents` and clamped to what the
+   * repayment leaves outstanding. Never before `startDate`'s month; a loan paid off before that
+   * month simply never applies it.
+   */
+  readonly oneOffExtra?: { readonly effectiveFrom: PlainDate; readonly cents: number };
   /** The date of the first repayment month; month `m` falls on `startDate + (m − 1)` months. */
   readonly startDate: PlainDate;
   /**
@@ -57,7 +64,10 @@ export interface MortgageScheduleRow {
   readonly interestCents: number;
   /** Repayment minus interest, clamped to the balance — so it is never negative. */
   readonly scheduledPrincipalCents: number;
-  /** The extra repayment actually applied, clamped to what the repayment left outstanding. */
+  /**
+   * The extra repayments (monthly and any one-off) actually applied this row, clamped to what
+   * the scheduled repayment left outstanding.
+   */
   readonly extraPrincipalCents: number;
   readonly closingCents: number;
 }
@@ -147,6 +157,22 @@ export function mortgageSchedule(input: MortgageScheduleInput): MortgageSchedule
     input.extraRepaymentCents ?? 0,
     false,
   );
+  let oneOffCents = 0;
+  let oneOffMonth = -1;
+  if (input.oneOffExtra !== undefined) {
+    oneOffCents = requireCents("oneOffExtra.cents", input.oneOffExtra.cents, false);
+    // Rows are walked by calendar month, so the containing month decides: row `m` is
+    // `startDate`'s month plus `m − 1`.
+    oneOffMonth =
+      input.oneOffExtra.effectiveFrom.year * 12 +
+      input.oneOffExtra.effectiveFrom.month -
+      (input.startDate.year * 12 + input.startDate.month);
+    if (oneOffMonth < 0) {
+      throw new RangeError(
+        `mortgageSchedule: oneOffExtra is effective ${input.oneOffExtra.effectiveFrom}, before the walk's start month ${input.startDate}`,
+      );
+    }
+  }
 
   if (!DECIMAL_STRING_RE.test(input.annualRatePercent)) {
     throw new RangeError(
@@ -206,8 +232,11 @@ export function mortgageSchedule(input: MortgageScheduleInput): MortgageSchedule
       input.monthlyRepaymentCents - interestCents,
       openingCents,
     );
+    // The one-off lands on the row whose calendar month contains its date (month 1 is
+    // `startDate`'s), on top of the monthly extra; the pair clamps to what remains.
+    const oneOffThisMonth = month - 1 === oneOffMonth ? oneOffCents : 0;
     const extraPrincipalCents = Math.min(
-      extraRepaymentCents,
+      extraRepaymentCents + oneOffThisMonth,
       openingCents - scheduledPrincipalCents,
     );
     const closingCents = openingCents - scheduledPrincipalCents - extraPrincipalCents;

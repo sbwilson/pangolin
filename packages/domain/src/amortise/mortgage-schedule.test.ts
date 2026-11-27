@@ -215,6 +215,131 @@ describe("mortgageSchedule", () => {
   });
 });
 
+describe("mortgageSchedule with a one-off extra (story 14.4)", () => {
+  it("applies the one-off once, on the row whose month contains its date", () => {
+    // Same base loan as the first fixture: the one-off hits February's row and the March
+    // row then only owes 11,660 — 117 interest, the rest principal.
+    const result = mortgageSchedule({
+      principalCents: 100_000,
+      annualRatePercent: "12",
+      monthlyRepaymentCents: 35_000,
+      oneOffExtra: { effectiveFrom: d("2026-02-20"), cents: 20_000 },
+      startDate: START,
+    });
+    expect(
+      result.rows.map((r) => [
+        r.month,
+        r.interestCents,
+        r.scheduledPrincipalCents,
+        r.extraPrincipalCents,
+        r.closingCents,
+      ]),
+    ).toEqual([
+      [1, 1_000, 34_000, 0, 66_000],
+      [2, 660, 34_340, 20_000, 11_660],
+      [3, 117, 11_660, 0, 0], // 11660 × 12 ÷ 1200 = 116.6 → 117; final month clamps the rest
+    ]);
+    expect(result.totalInterestCents).toBe(1_777);
+    expect(result.monthsToPayoff).toBe(3);
+    expect(result.payoffDate).toEqual(d("2026-03-15"));
+  });
+
+  it("counts the month, not the day: the 1st and the 20th land on the same February row", () => {
+    const early = mortgageSchedule({
+      principalCents: 100_000,
+      annualRatePercent: "12",
+      monthlyRepaymentCents: 35_000,
+      oneOffExtra: { effectiveFrom: d("2026-02-01"), cents: 20_000 },
+      startDate: START,
+    });
+    const late = mortgageSchedule({
+      principalCents: 100_000,
+      annualRatePercent: "12",
+      monthlyRepaymentCents: 35_000,
+      oneOffExtra: { effectiveFrom: d("2026-02-20"), cents: 20_000 },
+      startDate: START,
+    });
+    expect(early).toEqual(late);
+  });
+
+  it("clamps the one-off to what the scheduled repayment leaves outstanding", () => {
+    // February leaves 31,660; the 50,000 one-off can only take that much — the loan closes.
+    const result = mortgageSchedule({
+      principalCents: 100_000,
+      annualRatePercent: "12",
+      monthlyRepaymentCents: 35_000,
+      oneOffExtra: { effectiveFrom: d("2026-02-20"), cents: 50_000 },
+      startDate: START,
+    });
+    expect(result.rows.map((r) => [r.month, r.extraPrincipalCents, r.closingCents])).toEqual([
+      [1, 0, 66_000],
+      [2, 31_660, 0],
+    ]);
+    expect(result.totalInterestCents).toBe(1_660);
+    expect(result.monthsToPayoff).toBe(2);
+  });
+
+  it("stacks the one-off on top of the monthly extra, one combined clamp", () => {
+    const result = mortgageSchedule({
+      principalCents: 100_000,
+      annualRatePercent: "12",
+      monthlyRepaymentCents: 35_000,
+      extraRepaymentCents: 10_000,
+      oneOffExtra: { effectiveFrom: d("2026-02-20"), cents: 20_000 },
+      startDate: START,
+    });
+    expect(
+      result.rows.map((r) => [r.month, r.interestCents, r.extraPrincipalCents, r.closingCents]),
+    ).toEqual([
+      [1, 1_000, 10_000, 56_000],
+      [2, 560, 21_560, 0], // min(10000 + 20000, 56000 − 34440)
+    ]);
+    expect(result.totalInterestCents).toBe(1_560);
+  });
+
+  it("never applies a one-off the loan pays off before", () => {
+    const withOneOff = mortgageSchedule({
+      principalCents: 100_000,
+      annualRatePercent: "12",
+      monthlyRepaymentCents: 35_000,
+      oneOffExtra: { effectiveFrom: d("2026-06-20"), cents: 20_000 },
+      startDate: START,
+    });
+    const base = mortgageSchedule({
+      principalCents: 100_000,
+      annualRatePercent: "12",
+      monthlyRepaymentCents: 35_000,
+      startDate: START,
+    });
+    expect(withOneOff).toEqual(base);
+  });
+
+  it("refuses a one-off before the walk's start month or with bad cents", () => {
+    const valid = {
+      principalCents: 100_000,
+      annualRatePercent: "12",
+      monthlyRepaymentCents: 35_000,
+      startDate: START,
+    };
+    expect(() =>
+      mortgageSchedule({
+        ...valid,
+        oneOffExtra: { effectiveFrom: d("2025-12-20"), cents: 20_000 },
+      }),
+    ).toThrow(RangeError);
+    for (const cents of [-1, 0.5, 2 ** 53]) {
+      expect(
+        () =>
+          mortgageSchedule({
+            ...valid,
+            oneOffExtra: { effectiveFrom: d("2026-02-20"), cents },
+          }),
+        String(cents),
+      ).toThrow(RangeError);
+    }
+  });
+});
+
 describe("mortgageSchedule with a rate-change series", () => {
   it("accrues each month at the rate in force that month", () => {
     const result = mortgageSchedule({

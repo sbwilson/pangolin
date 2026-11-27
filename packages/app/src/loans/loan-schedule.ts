@@ -68,6 +68,11 @@ export interface LoanProjection {
   /** The monthly-equivalent repayment in cents the projection runs on (14.4 may net extras). */
   readonly monthlyRepaymentCents: number;
   /**
+   * The linked offset account's balance in cents netted from the interest base (story 14.4);
+   * 0 when the loan has no offset link. Read-model only — never on the wire.
+   */
+  readonly offsetCents: number;
+  /**
    * The pure estimated schedule, month by month from `startOn`. When periods are entered the
    * figures below follow the anchor instead; the estimate rows stay as the walk computed them.
    */
@@ -175,7 +180,7 @@ function dueDatesIn(
 }
 
 /** The balance on `day`: the last row dated on or before it, or `beforeFirst` ahead of month 1. */
-function balanceOnOrBefore(
+export function balanceOnOrBefore(
   rows: readonly MortgageScheduleRow[],
   day: PlainDate,
   beforeFirst: number,
@@ -204,7 +209,7 @@ function endOfMonth(month: Temporal.PlainYearMonth): PlainDate {
  * after it and before `payoffDay`, and finally the payoff day itself. `balanceAt` says what
  * the walk owed on a day; the line runs from `fromDay`'s figure down to zero.
  */
-function walkMonthEnds(
+export function walkMonthEnds(
   balanceAt: (day: PlainDate) => number,
   fromDay: PlainDate,
   payoffDay: PlainDate,
@@ -268,7 +273,7 @@ export function getLoanSchedule(ctx: UseCaseContext, accountId: string): LoanSch
   return ctx.uow.read((repos) => buildSchedule(ctx, repos, accountId, ctx.clock.today()));
 }
 
-function buildSchedule(
+export function buildSchedule(
   ctx: UseCaseContext,
   repos: ReadRepos,
   accountId: string,
@@ -290,6 +295,18 @@ function buildSchedule(
   // `annualRatePercent` as the value before the first change, which never happens when the
   // series starts at `startOn`.
   const startDate = parseDate(terms.startOn);
+  // Story 14.4: the linked offset account's balance today is netted from the interest base
+  // for every walk below. A deposit account carries a positive balance; the walk never nets
+  // a negative base, so anything odd clamps to 0.
+  let offsetCents = 0;
+  if (terms.offsetAccountId !== null) {
+    const offsetBalance = repos.balanceSnapshots.balanceAsOf(
+      ctx.viewer,
+      terms.offsetAccountId,
+      today.toString(),
+    );
+    offsetCents = Math.max(0, offsetBalance ?? 0);
+  }
   const rateChanges: MortgageRateChange[] = rateRows.map((row) => ({
     effectiveFrom: parseDate(row.effectiveFrom),
     annualRatePercent: row.rate,
@@ -305,8 +322,7 @@ function buildSchedule(
       principalCents: terms.borrowedCents,
       annualRatePercent: rateRows[0]!.rate,
       monthlyRepaymentCents,
-      // Offsets are netted from story 14.4; the terms' link is carried but not applied yet.
-      offsetCents: 0,
+      offsetCents,
       startDate,
       rateChanges,
     });
@@ -363,7 +379,7 @@ function buildSchedule(
           principalCents: anchorBalance,
           annualRatePercent: rateInForce,
           monthlyRepaymentCents,
-          offsetCents: 0,
+          offsetCents,
           startDate: restartStart,
           ...(laterChanges.length === 0 ? {} : { rateChanges: laterChanges }),
         });
@@ -504,7 +520,7 @@ function buildSchedule(
         principalCents: stillOwedCents,
         annualRatePercent: extrasRate,
         monthlyRepaymentCents,
-        offsetCents: 0,
+        offsetCents,
         extraRepaymentCents,
         startDate: extrasStart,
         ...(extrasChanges.length === 0 ? {} : { rateChanges: extrasChanges }),
@@ -540,6 +556,7 @@ function buildSchedule(
       rateChanges: rateRows.map((row) => ({ effectiveFrom: row.effectiveFrom, rate: row.rate })),
       currentRate,
       monthlyRepaymentCents,
+      offsetCents,
       rows: schedule.rows,
       totalInterestCents,
       monthsToPayoff,

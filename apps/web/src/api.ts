@@ -1018,6 +1018,62 @@ export async function deleteLoanInterestEntry(accountId: string, entryId: string
   );
 }
 
+/** One what-if walk's answer (story 14.4): the day the loan closes, its months, its interest. */
+export interface LoanWhatIfRun {
+  readonly payoffDate: string;
+  readonly monthsToPayoff: number;
+  readonly interestStillToPayCents: number;
+}
+
+/** The "What if I pay extra?" answer (story 14.4): over the baseline, with the cap state and
+ * the scenario's month-end points that redraw the chart's thin "With extras" line. */
+export interface LoanWhatIfExtras extends LoanWhatIfRun {
+  /** Whole months the scenario saves off the end; negative would run later, which extras cannot. */
+  readonly monthsSooner: number;
+  readonly interestSavedCents: number;
+  /** True when the typed figures spent more than the cap and were trimmed. */
+  readonly capped: boolean;
+  /** What the scenario spends of this financial year's cap, after any trim. */
+  readonly usedThisFyCents: number;
+  /** The contract's yearly cap; null when the terms record none, so no cap line applies. */
+  readonly capCents: number | null;
+  readonly points: readonly LoanChartPoint[];
+}
+
+/** The offset slider's answer (story 14.4); both deltas may be negative — a smaller offset. */
+export interface LoanWhatIfOffset extends LoanWhatIfRun {
+  readonly monthsSooner: number;
+  readonly interestSavedCents: number;
+}
+
+/** One what-if POST's whole answer; `{}` echoes the baseline with both scenarios null. */
+export interface LoanWhatIfAnswer {
+  readonly accountId: string;
+  readonly baseline: LoanWhatIfRun;
+  readonly extras: LoanWhatIfExtras | null;
+  readonly offset: LoanWhatIfOffset | null;
+}
+
+/** What to ask: extras, a dated one-off, an assumed offset balance — or nothing at all. */
+export interface LoanWhatIfScenario {
+  readonly extraPerPeriodCents?: number;
+  readonly oneOffCents?: number;
+  readonly oneOffDate?: string;
+  readonly offsetCents?: number;
+}
+
+/** Asks a read-only what-if (story 14.4); nothing is ever stored, refusals throw `ApiError`. */
+export async function fetchLoanWhatIf(
+  accountId: string,
+  scenario: LoanWhatIfScenario,
+): Promise<LoanWhatIfAnswer> {
+  return sendJson<LoanWhatIfAnswer>(
+    "POST",
+    `/api/accounts/${encodeURIComponent(accountId)}/loan-what-if`,
+    scenario,
+  );
+}
+
 export const THEMES = [
   "clay-linen",
   "harbour-morning",

@@ -2,19 +2,25 @@
 // from its terms and rate series by GET /api/accounts/:id/loan-schedule. Copy follows the Loan
 // Detail screen (EXPERIENCE.md § Loan Detail, mockups/key-loan-detail.html): the header line,
 // the "% repaid · next $Y on <date>" progress line, four KPI tiles, the estimate caption, and
-// the interest entered off statements with its per-period split (14.2).
+// the interest entered off statements with its per-period split (14.2). Story 14.4 adds the
+// two compute-only scenario cards — "What if I pay extra?" and "Your offset" — whose extras
+// answer also redraws the chart line and the Paid off tile.
 // A loan whose terms or starting rate are not recorded yet is offered the chance to add
 // them — the server answers 200 with no schedule, so this is a message, never an error.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { lazy, Suspense, useState } from "react";
+import { lazy, type ReactNode, Suspense, useMemo, useState } from "react";
 import {
   type AccountView,
   addLoanInterestEntry,
   deleteLoanInterestEntry,
   fetchLoanSchedule,
   type LoanInterestEntryView,
+  type LoanWhatIfScenario,
   type Me,
 } from "../api.ts";
+import { LoanOffsetCard } from "../components/LoanOffsetCard.tsx";
+import { LoanWhatIfCard, type WhatIfValues } from "../components/LoanWhatIfCard.tsx";
+import { useLoanWhatIf } from "../hooks/useLoanWhatIf.ts";
 import { formatCents, parseCents } from "../lib/money.ts";
 
 // echarts only loads when the balance and repayment cards actually render: it stays out of the
@@ -76,7 +82,7 @@ function monthsUntil(payoffDate: string, today: string): number {
   return Math.max(1, (py - ty) * 12 + (pm - tm));
 }
 
-function Tile({ title, value, note }: { title: string; value: string; note: string }) {
+function Tile({ title, value, note }: { title: string; value: ReactNode; note: string }) {
   return (
     <div className="rounded-xl border border-border bg-card p-4">
       <div className="text-xs font-medium text-muted-foreground">{title}</div>
@@ -101,6 +107,29 @@ export function LoanSection({
     queryFn: () => fetchLoanSchedule(account.id),
     retry: false,
   });
+  // Story 14.4: the "What if I pay extra?" text is held here, not in the card, because the
+  // answer also redraws the chart's thin line and the Paid off tile. Unparseable or zero
+  // amounts ask nothing; the debounced hook does the asking.
+  const [whatIfText, setWhatIfText] = useState<WhatIfValues>({
+    extra: "",
+    oneOff: "",
+    oneOffDate: "",
+  });
+  const whatIfScenario = useMemo<LoanWhatIfScenario>(() => {
+    const scenario: { extraPerPeriodCents?: number; oneOffCents?: number; oneOffDate?: string } =
+      {};
+    const extra = whatIfText.extra === "" ? undefined : parseCents(whatIfText.extra);
+    if (extra !== undefined && extra > 0) scenario.extraPerPeriodCents = extra;
+    const oneOff = whatIfText.oneOff === "" ? undefined : parseCents(whatIfText.oneOff);
+    if (oneOff !== undefined && oneOff > 0) {
+      scenario.oneOffCents = oneOff;
+      if (whatIfText.oneOffDate !== "") scenario.oneOffDate = whatIfText.oneOffDate;
+    }
+    return scenario;
+  }, [whatIfText]);
+  const whatIfReady = !schedule.isPending && !schedule.isError && schedule.data.schedule !== null;
+  const whatIf = useLoanWhatIf(account.id, whatIfScenario, whatIfReady);
+  const extrasAnswer = whatIf.answer?.extras ?? null;
   if (schedule.isPending) return null;
   // A terms-free loan (200, no schedule) and a schedule the projection refuses both offer
   // the terms message rather than figures.
@@ -163,7 +192,19 @@ export function LoanSection({
         />
         <Tile
           title="Paid off"
-          value={monthYear(facts.payoffDate)}
+          value={
+            extrasAnswer === null ? (
+              monthYear(facts.payoffDate)
+            ) : (
+              <>
+                {monthYear(facts.payoffDate)}
+                {/* Story 14.4: the typed extras' payoff rides the tile, cleared with the inputs. */}
+                <span className="block text-sm font-medium text-muted-foreground">
+                  · {monthYear(extrasAnswer.payoffDate)} with your extras
+                </span>
+              </>
+            )
+          }
           note={`~${remainingYears} ${remainingYears === 1 ? "year" : "years"} from today`}
         />
         <Tile
@@ -187,11 +228,32 @@ export function LoanSection({
         Estimate: worked out from the rate and term.
       </p>
       {/* Story 14.3: the Balance-over-time lines and the repayment split, between the tiles and
-          the interest entries the bars are drawn from. */}
+          the interest entries the bars are drawn from. Story 14.4: typed what-if extras redraw
+          the chart's thin "With extras" line with the scenario's points. */}
       <Suspense fallback={<div className="mt-4 h-72 w-full" aria-hidden="true" />}>
-        <LoanBalanceChart chart={facts.chart} today={today} />
+        <LoanBalanceChart
+          chart={facts.chart}
+          today={today}
+          extrasOverride={extrasAnswer?.points ?? null}
+        />
         <LoanRepaymentBars entries={facts.interestEntries ?? []} />
       </Suspense>
+      {/* Story 14.4: the two scenario cards side by side, per the Loan Detail mockup. The
+          offset card belongs only to a loan whose terms link an offset account. */}
+      <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <LoanWhatIfCard
+          values={whatIfText}
+          onChange={(field, value) =>
+            setWhatIfText((previous) => ({ ...previous, [field]: value }))
+          }
+          extras={extrasAnswer}
+          baselinePayoffDate={facts.payoffDate}
+          error={whatIf.error}
+        />
+        {terms.offsetAccountId === null ? null : (
+          <LoanOffsetCard accountId={account.id} offsetAccountId={terms.offsetAccountId} />
+        )}
+      </div>
       <InterestEntries accountId={account.id} entries={facts.interestEntries ?? []} />
     </section>
   );

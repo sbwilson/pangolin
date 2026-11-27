@@ -184,16 +184,20 @@ describe("GET /api/accounts/:id/loan-schedule on the seeded world", () => {
     expect(body.schedule.currentRate).toBe("6.5");
     // 200000 × 26 ÷ 12 = 433333.33… → half-even cents.
     expect(body.schedule.monthlyRepaymentCents).toBe(433_333);
-    // Six months of the 6% fortnightly walk; same pins as packages/app loans.test.ts.
-    expect(body.schedule.stillOwedCents).toBe(59_077_213);
+    // Story 14.4: the tracer loan is linked to "Joint offset" ($30,500.00 on the seed's
+    // today), and its balance is netted out of the interest base of every walk.
+    expect(body.schedule.terms.offsetAccountId).toBe(accountIdByName("Joint offset"));
+    // Six months of the 6% fortnightly walk, net of the offset; same shape as packages/app
+    // loans.test.ts. Interest saved against the unlinked pin (59,077,213¢) by today: $1,096.74.
+    expect(body.schedule.stillOwedCents).toBe(58_967_539);
     expect(body.schedule.repaidPercent).toBe(2);
     expect(body.schedule.nextDueDate).toBe("2026-07-16");
-    expect(body.schedule.payoffDate).toBe("2047-04-15");
-    // The full walk: 256 monthly steps to payoff; every cent of projected interest, and the
+    expect(body.schedule.payoffDate).toBe("2045-09-15");
+    // The full walk: 237 monthly steps to payoff; every cent of projected interest, and the
     // part of it that rows after the seed's today still has to run.
-    expect(body.schedule.monthsToPayoff).toBe(256);
-    expect(body.schedule.totalInterestCents).toBe(50_619_012);
-    expect(body.schedule.interestStillToPayCents).toBe(48_508_468);
+    expect(body.schedule.monthsToPayoff).toBe(237);
+    expect(body.schedule.totalInterestCents).toBe(42_386_916);
+    expect(body.schedule.interestStillToPayCents).toBe(40_386_046);
     // Interest paid stays null until loan interest entries (story 14.2).
     expect(body.schedule.interestPaidCents).toBeNull();
     // The month-by-month rows stay off the wire until story 14.3.
@@ -201,9 +205,10 @@ describe("GET /api/accounts/:id/loan-schedule on the seeded world", () => {
   });
 
   it("charts the ledger's walk, the projection and the With-extras run", async () => {
-    // Story 14.3: the seeded repayment/interest pairs walk the loan down the pure estimate,
-    // month by month, to the still-owed figure today; the projection runs from there to the
-    // 14.1 payoff; the $10,000.00-a-year cap assumption pays off strictly earlier.
+    // Story 14.3: the seeded repayment/interest pairs walk the loan down the ledger's actual
+    // history. Story 14.4: the projection runs from today's netted balance — the offset is a
+    // fact of the projection, not of the loan ledger — and the $10,000.00-a-year cap
+    // assumption pays off strictly earlier again.
     const { body } = await get(`/api/accounts/${id()}/loan-schedule`);
     const chart = body.schedule.chart;
     expect(chart.actual).toEqual([
@@ -215,16 +220,16 @@ describe("GET /api/accounts/:id/loan-schedule on the seeded world", () => {
       { date: "2026-06-30", balanceCents: 59_189_934 },
       { date: "2026-07-15", balanceCents: 59_077_213 },
     ]);
-    expect(chart.projected[0]).toEqual({ date: "2026-07-15", balanceCents: 59_077_213 });
-    expect(chart.projected.at(-1)).toEqual({ date: "2047-04-15", balanceCents: 0 });
+    expect(chart.projected[0]).toEqual({ date: "2026-07-15", balanceCents: 58_967_539 });
+    expect(chart.projected.at(-1)).toEqual({ date: "2045-09-15", balanceCents: 0 });
     expect(chart.yearlyExtraCapCents).toBe(10_000_00);
     expect(chart.withExtras).not.toBeNull();
-    expect(chart.withExtras[0]).toEqual({ date: "2026-07-15", balanceCents: 59_077_213 });
+    expect(chart.withExtras[0]).toEqual({ date: "2026-07-15", balanceCents: 58_967_539 });
     expect(chart.withExtras.at(-1)).toEqual({
       date: chart.payoffWithExtrasDate,
       balanceCents: 0,
     });
-    expect((chart.payoffWithExtrasDate ?? "9999") < "2047-04-15").toBe(true);
+    expect(chart.payoffWithExtrasDate).toBe("2040-09-15");
   });
 
   it("matches the seed module's own expectations", async () => {
@@ -347,19 +352,19 @@ describe("loan interest entered from a statement (story 14.2)", () => {
     const { body: read } = await get(`/api/accounts/${id()}/loan-schedule`);
     const facts = read.schedule;
     expect(facts.interestPaidCents).toBe(900_000);
-    // The anchored walk: estimate at 2026-03-15 was 59,597,997; six fortnightly repayments of
-    // $2,000.00 fell due inside the quarter, and $9,000.00 of interest was entered, so the
-    // balance carried is 59,297,997 and the July restart runs from there.
-    expect(facts.stillOwedCents).toBe(59_161_154);
-    expect(facts.repaidPercent).toBe(1);
-    expect(facts.payoffDate).toBe("2047-05-01");
-    expect(facts.monthsToPayoff).toBe(255);
-    expect(facts.totalInterestCents).toBe(49_943_279);
-    expect(facts.interestStillToPayCents).toBe(48_746_789);
+    // The anchored walk: the offset-netted estimate at 2026-04-01 plus the entered $9,000.00
+    // less the fortnightly repayments that fell due inside the quarter carry the balance, and
+    // the July restart runs from there — story 14.4 nets the offset through the anchor too.
+    expect(facts.stillOwedCents).toBe(59_099_695);
+    expect(facts.repaidPercent).toBe(2);
+    expect(facts.payoffDate).toBe("2045-10-01");
+    expect(facts.monthsToPayoff).toBe(236);
+    expect(facts.totalInterestCents).toBe(41_876_333);
+    expect(facts.interestStillToPayCents).toBe(40_695_323);
     // Story 14.3: the chart's forward lines restart from the corrected balance too.
-    expect(facts.chart.projected[0]).toEqual({ date: "2026-07-15", balanceCents: 59_161_154 });
-    expect(facts.chart.projected.at(-1)).toEqual({ date: "2047-05-01", balanceCents: 0 });
-    expect(facts.chart.withExtras[0]?.balanceCents).toBe(59_161_154);
+    expect(facts.chart.projected[0]).toEqual({ date: "2026-07-15", balanceCents: 59_099_695 });
+    expect(facts.chart.projected.at(-1)).toEqual({ date: "2045-10-01", balanceCents: 0 });
+    expect(facts.chart.withExtras[0]?.balanceCents).toBe(59_099_695);
     expect(facts.interestEntries).toEqual([
       {
         id: body.entry.id,
@@ -422,13 +427,120 @@ describe("loan interest entered from a statement (story 14.2)", () => {
     const facts = read.schedule;
     expect(facts.interestPaidCents).toBeNull();
     expect("interestEntries" in facts).toBe(false);
-    expect(facts.stillOwedCents).toBe(59_077_213);
+    expect(facts.stillOwedCents).toBe(58_967_539);
     expect(facts.repaidPercent).toBe(2);
-    expect(facts.payoffDate).toBe("2047-04-15");
-    expect(facts.monthsToPayoff).toBe(256);
-    expect(facts.totalInterestCents).toBe(50_619_012);
-    expect(facts.interestStillToPayCents).toBe(48_508_468);
+    expect(facts.payoffDate).toBe("2045-09-15");
+    expect(facts.monthsToPayoff).toBe(237);
+    expect(facts.totalInterestCents).toBe(42_386_916);
+    expect(facts.interestStillToPayCents).toBe(40_386_046);
     // The story's manual check: create and delete leave exactly two audit rows behind.
     expect(interestAuditRows()).toEqual(["create", "delete"]);
+  });
+});
+
+// Story 14.4: the compute-only what-if route on the seeded loan. Every figure below is the
+// hand amortisation of the walk from today's balance — monthly extras, a dated one-off, the
+// $10,000.00 cap trimmed per the plan's rule, and the offset slider — and none of it leaves
+// a trace: the audit table is byte-identical after every call.
+describe("loan what-if on the seeded world (story 14.4)", () => {
+  const id = () => accountIdByName("Fortnightly home loan");
+  const auditCount = () =>
+    (db.prepare("SELECT count(*) AS n FROM audit_log").get() as { n: number }).n;
+
+  it("echoes the baseline for an empty body, writing nothing", async () => {
+    const before = auditCount();
+    const { status, body } = await send("POST", `/api/accounts/${id()}/loan-what-if`, {});
+    expect(status).toBe(200);
+    expect(body.extras).toBeNull();
+    expect(body.offset).toBeNull();
+    // The echo is the GET's corrected walk from today, cent for cent.
+    const { body: read } = await get(`/api/accounts/${id()}/loan-schedule`);
+    expect(body.baseline.payoffDate).toBe(read.schedule.payoffDate);
+    expect(body.baseline.interestStillToPayCents).toBe(read.schedule.interestStillToPayCents);
+    expect(auditCount()).toBe(before);
+  });
+
+  it("answers typed extras over the baseline and honours the cap rule", async () => {
+    const before = auditCount();
+    // $400.00 a month × 12 to 30 Jun + a $5,000.00 Dec one-off = $9,800.00 of $10,000.00:
+    // under the cap, so the scenario walks with exactly what was typed.
+    const under = await send("POST", `/api/accounts/${id()}/loan-what-if`, {
+      extraPerPeriodCents: 40_000,
+      oneOffCents: 500_000,
+      oneOffDate: "2026-12-01",
+    });
+    expect(under.status).toBe(200);
+    expect(under.body.extras).toMatchObject({ capped: false, usedThisFyCents: 980_000 });
+    expect(under.body.extras.capCents).toBe(10_000_00);
+    // $500.00 a month + $5,000.00 would spend $11,000.00: over. The one-off stays and the
+    // monthly falls to ($10,000.00 − $5,000.00) ÷ 12 = $416.67 (half-even), using $10,000.04.
+    const over = await send("POST", `/api/accounts/${id()}/loan-what-if`, {
+      extraPerPeriodCents: 50_000,
+      oneOffCents: 500_000,
+      oneOffDate: "2026-12-01",
+    });
+    expect(over.body.extras).toMatchObject({
+      capped: true,
+      usedThisFyCents: 1_000_004,
+      payoffDate: "2042-07-15",
+      monthsSooner: 38,
+      interestSavedCents: 7_877_275,
+    });
+    // 2045-09-15 minus 38 months lands the scenario payoff exactly; the chart line comes
+    // through as month-end points only, closing at zero on the scenario payoff.
+    const points = over.body.extras.points as { date: string; balanceCents: number }[];
+    expect(points[0]).toEqual({ date: "2026-07-15", balanceCents: 58_967_539 });
+    expect(points.at(-1)).toEqual({ date: "2042-07-15", balanceCents: 0 });
+    expect(auditCount()).toBe(before);
+  });
+
+  it("answers the offset slider in both directions", async () => {
+    const before = auditCount();
+    // The seeded offset is $30,500.00 today; doubling it to $61,000.00 buys 15 months and
+    // $65,156.34 of interest against the netted baseline.
+    const bigger = await send("POST", `/api/accounts/${id()}/loan-what-if`, {
+      offsetCents: 6_100_000,
+    });
+    expect(bigger.status).toBe(200);
+    expect(bigger.body.offset).toMatchObject({
+      payoffDate: "2044-06-15",
+      monthsSooner: 15,
+      interestSavedCents: 6_515_634,
+    });
+    // The tile's "vs no offset" run: with nothing netted the loan runs later and dearer.
+    const zero = await send("POST", `/api/accounts/${id()}/loan-what-if`, { offsetCents: 0 });
+    expect(zero.body.offset.monthsSooner).toBeLessThan(0);
+    expect(zero.body.offset.interestSavedCents).toBeLessThan(0);
+    // A one-off dated before the seed's today is refused with nothing written.
+    const stale = await send("POST", `/api/accounts/${id()}/loan-what-if`, {
+      oneOffCents: 500_000,
+      oneOffDate: "2026-07-01",
+    });
+    expect(stale.status).toBe(400);
+    expect(auditCount()).toBe(before);
+  });
+
+  it("404s what the viewer cannot see, and names missing terms", async () => {
+    expect(
+      (
+        await send(
+          "POST",
+          `/api/accounts/${accountIdByName("Person A private")}/loan-what-if`,
+          {},
+          "user-b",
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (await send("POST", `/api/accounts/${accountIdByName("Joint everyday")}/loan-what-if`, {}))
+        .status,
+    ).toBe(404);
+    const bare = await send(
+      "POST",
+      `/api/accounts/${accountIdByName("Joint home loan")}/loan-what-if`,
+      {},
+    );
+    expect(bare.status).toBe(400);
+    expect(bare.body.error.message).toBe("Add the loan’s rate and term to see the schedule");
   });
 });

@@ -39,7 +39,8 @@ describe("home-loan", () => {
       comparisonRate: "6.42",
       // Story 14.3: a $10,000.00 a year extras cap, so the chart draws the With-extras line.
       yearlyExtraCapCents: 10_000_00,
-      offsetAccount: null,
+      // Story 14.4: linked to the Joint offset, whose balance the projection nets.
+      offsetAccount: ACCOUNT_KEYS.offset,
     });
     expect(events.slice(1)).toEqual([
       {

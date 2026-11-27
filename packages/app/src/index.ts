@@ -692,6 +692,15 @@ export {
   setLoanTermsInput,
 } from "./loans/loan-terms.ts";
 export {
+  type LoanWhatIfAnswer,
+  type LoanWhatIfExtras,
+  type LoanWhatIfInput,
+  type LoanWhatIfOffset,
+  type LoanWhatIfRun,
+  loanWhatIf,
+  loanWhatIfInput,
+} from "./loans/loan-what-if.ts";
+export {
   BILL_ALERT_MISSED_PAYMENT_REVIEW,
   BILL_ALERT_PRICE_RISE_REVIEW,
   BILL_ALERT_REVIEW_KINDS,

@@ -223,3 +223,63 @@ describe("LoanBalanceChart", () => {
     expect(screen.queryByText(/with extras/i)).toBeNull();
   });
 });
+
+// Story 14.4: the what-if card's typed extras drive the thin line, replacing the cap
+// assumption until the inputs clear; the legend and both payoff labels follow the override.
+describe("extras override (story 14.4)", () => {
+  const override = [
+    { date: "2026-07-15", balanceCents: 59_077_213 },
+    { date: "2042-07-15", balanceCents: 0 },
+  ];
+
+  it("draws the scenario points instead of the cap assumption", () => {
+    const option = buildLoanBalanceOption(chart, TODAY, override);
+    const dates = axisData(option);
+    const extras = seriesOf(option).find((s) => s.name === "With extras");
+    expect(extras?.data?.[dates.indexOf("2042-07-15")]).toBe(0);
+    expect(dates).not.toContain("2045-06-15"); // the cap run is gone, points and all
+    expect(extras?.markPoint?.data?.[0]?.coord).toEqual(["2042-07-15", 0]);
+    expect(extras?.markPoint?.label?.formatter).toBe("With extras Jul 2042");
+  });
+
+  it("dates the spoken line off the scenario and falls back when it clears", () => {
+    expect(loanBalanceAriaLabel(chart, override)).toContain("with extras, Jul 2042");
+    expect(loanBalanceAriaLabel(chart, null)).toContain("with extras, Jun 2045");
+    expect(loanBalanceAriaLabel(chart, [])).toContain("with extras, Jun 2045");
+  });
+
+  it("draws the thin line for a scenario even when the terms record no cap", () => {
+    const capNull: LoanScheduleChart = {
+      ...chart,
+      withExtras: null,
+      payoffWithExtrasDate: null,
+      yearlyExtraCapCents: null,
+    };
+    const lines = seriesOf(buildLoanBalanceOption(capNull, TODAY, override));
+    expect(lines.map((s) => s.name)).toContain("With extras");
+  });
+
+  it("keeps the legend but retires the cap caption while the scenario drives the line", () => {
+    render(<LoanBalanceChart chart={chart} today={TODAY} extrasOverride={override} />);
+    expect(screen.getByText("With extras")).toBeTruthy();
+    expect(screen.queryByText(/a year cap/)).toBeNull();
+    expect(screen.getByTestId("loan-balance-chart").getAttribute("aria-label")).toContain(
+      "with extras, Jul 2042",
+    );
+  });
+
+  it("presents the same scenario numbers in table mode", () => {
+    render(<LoanBalanceChart chart={chart} today={TODAY} extrasOverride={override} />);
+    fireEvent.click(screen.getByTestId("loan-balance-view-toggle"));
+    const table = screen.getByRole("region", { name: "Balance over time by year" });
+    const cells = (row: Element | undefined): string[] =>
+      [...(row?.querySelectorAll("td") ?? [])].map((td) => td.textContent ?? "");
+    // The extras column is the scenario's: zero in 2042, where the thin line now ends...
+    expect(cells(table.querySelectorAll("tbody tr")[16])[2]).toBe("$0.00");
+    // ...and blank from 2043 on, where only the GET's cap run used to reach.
+    expect(cells(table.querySelectorAll("tbody tr")[17])[2]).toBe("");
+    // The footnote dates off the scenario too.
+    expect(table.textContent).toContain("Paid off Apr 2047 · with extras Jul 2042.");
+    expect(table.textContent).not.toContain("Jun 2045");
+  });
+});

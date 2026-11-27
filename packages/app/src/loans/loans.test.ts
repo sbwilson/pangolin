@@ -3,6 +3,7 @@
 // a non-loan account is `Validation`, a rate change without terms or before `start_on` is
 // `Validation`, a second change on one day is `Conflict`. The cadence conversion (× 26 ÷ 12)
 // and the still-owed/next-due picks are pinned here on the memory uow.
+import { mortgageSchedule } from "@pangolin/domain";
 import type { Id } from "@pangolin/shared";
 import { parseDate } from "@pangolin/shared/temporal";
 import { describe, expect, it } from "vitest";
@@ -20,6 +21,7 @@ import {
 import { addLoanRateChange } from "./loan-rate-change.ts";
 import { getLoanSchedule, monthlyEquivalentCents, nextDueDateAfter } from "./loan-schedule.ts";
 import { setLoanTerms } from "./loan-terms.ts";
+import { loanWhatIf } from "./loan-what-if.ts";
 
 const STAMP = "2026-07-15T09:00:00Z";
 
@@ -971,5 +973,382 @@ describe("getLoanSchedule chart (story 14.3)", () => {
     const chart = getLoanSchedule(ctx, "loan-1").schedule!.chart;
     // Port contract: no snapshot means the balance starts at 0 — the line exists, at 0.
     expect(chart.actual.map((p) => p.balanceCents)).toEqual([0, 0, 0, 0, 0, 0, 0]);
+  });
+});
+
+// Story 14.4: the linked offset is netted into every baseline walk, and `loanWhatIf` answers
+// "what if I pay extra?" and "what if my offset held more?" as pure reads — the domain walk
+// re-run from today reproduces each answer cent for cent, and nothing is ever written.
+describe("getLoanSchedule with a linked offset (story 14.4)", () => {
+  function seedOffsetBalance(uow: MemoryUnitOfWork, balanceCents: number) {
+    uow.state.balanceSnapshots.push({
+      id: "snap-offset-1" as Id<"BalanceSnapshot">,
+      accountId: "offset-1" as Id<"Account">,
+      asOf: "2025-07-15",
+      balanceCents,
+      source: "statement",
+      importBatchId: null,
+      createdAt: STAMP,
+      updatedAt: STAMP,
+    });
+  }
+
+  function seedLoanWithOffset(ctx: ReturnType<typeof setup>["ctx"]) {
+    setLoanTerms(ctx, {
+      accountId: "loan-1",
+      lender: "Demo Bank",
+      loanType: "principal_and_interest",
+      borrowedCents: 60_000_000,
+      startOn: "2026-01-15",
+      termMonths: 360,
+      repaymentCents: 200_000,
+      repaymentCadence: "fortnightly",
+      yearlyExtraCapCents: 10_000_00,
+      offsetAccountId: "offset-1",
+    });
+    addLoanRateChange(ctx, { accountId: "loan-1", effectiveFrom: "2026-01-15", rate: "6" });
+    addLoanRateChange(ctx, { accountId: "loan-1", effectiveFrom: "2026-07-15", rate: "6.5" });
+  }
+
+  it("nets the offset balance out of the interest base of every walk", () => {
+    const { ctx, uow } = setup();
+    seedLoanWithOffset(ctx);
+    seedOffsetBalance(uow, 1_850_000);
+    const result = getLoanSchedule(ctx, "loan-1").schedule!;
+    expect(result.offsetCents).toBe(1_850_000);
+    // First month: (60000000 − 1850000) × 6 ÷ 1200 = 290,750¢ — $92.50 of interest gone.
+    expect(result.rows[0]?.interestCents).toBe(290_750);
+    // Every month repays more principal: below the unlinked pin, and paid off earlier.
+    expect(result.stillOwedCents).toBeLessThan(59_077_213);
+    expect(result.payoffDate < "2047-04-15").toBe(true);
+    // The With-extras run and the chart's forward lines net the same offset.
+    expect(result.chart.withExtras).not.toBeNull();
+    expect(result.chart.projected[0]?.balanceCents).toBe(result.stillOwedCents);
+  });
+
+  it("nets nothing without a link, and clamps an odd negative balance to zero", () => {
+    const { ctx } = setup();
+    seedLoan(ctx);
+    expect(getLoanSchedule(ctx, "loan-1").schedule!.offsetCents).toBe(0);
+
+    const linked = setup();
+    seedLoanWithOffset(linked.ctx);
+    seedOffsetBalance(linked.uow, -500_000);
+    const odd = getLoanSchedule(linked.ctx, "loan-1").schedule!;
+    expect(odd.offsetCents).toBe(0);
+    // With nothing netted the walk is exactly the unlinked one.
+    expect(odd.stillOwedCents).toBe(59_077_213);
+    expect(odd.payoffDate).toBe("2047-04-15");
+  });
+});
+
+describe("loanWhatIf (story 14.4)", () => {
+  /** The 14.3 template handed: today's balance, current rate, first repayment a month out. */
+  function handWalk(
+    principalCents: number,
+    startDate: string,
+    over: {
+      offsetCents?: number;
+      extraRepaymentCents?: number;
+      oneOffExtra?: { effectiveFrom: string; cents: number };
+    } = {},
+  ) {
+    return mortgageSchedule({
+      principalCents,
+      annualRatePercent: "6.5",
+      monthlyRepaymentCents: 433_333,
+      offsetCents: over.offsetCents ?? 0,
+      ...(over.extraRepaymentCents === undefined
+        ? {}
+        : { extraRepaymentCents: over.extraRepaymentCents }),
+      ...(over.oneOffExtra === undefined
+        ? {}
+        : {
+            oneOffExtra: {
+              effectiveFrom: parseDate(over.oneOffExtra.effectiveFrom),
+              cents: over.oneOffExtra.cents,
+            },
+          }),
+      startDate: parseDate(startDate),
+    });
+  }
+
+  function seedLoanWithOffset(
+    ctx: ReturnType<typeof setup>["ctx"],
+    uow: MemoryUnitOfWork,
+    offsetCents: number,
+  ) {
+    setLoanTerms(ctx, {
+      accountId: "loan-1",
+      lender: "Demo Bank",
+      loanType: "principal_and_interest",
+      borrowedCents: 60_000_000,
+      startOn: "2026-01-15",
+      termMonths: 360,
+      repaymentCents: 200_000,
+      repaymentCadence: "fortnightly",
+      offsetAccountId: "offset-1",
+    });
+    addLoanRateChange(ctx, { accountId: "loan-1", effectiveFrom: "2026-01-15", rate: "6" });
+    addLoanRateChange(ctx, { accountId: "loan-1", effectiveFrom: "2026-07-15", rate: "6.5" });
+    uow.state.balanceSnapshots.push({
+      id: "snap-offset-1" as Id<"BalanceSnapshot">,
+      accountId: "offset-1" as Id<"Account">,
+      asOf: "2025-07-15",
+      balanceCents: offsetCents,
+      source: "statement",
+      importBatchId: null,
+      createdAt: STAMP,
+      updatedAt: STAMP,
+    });
+  }
+
+  it("echoes the baseline for `{}` and writes nothing at all", () => {
+    const { ctx, uow } = setup();
+    seedLoan(ctx);
+    const facts = getLoanSchedule(ctx, "loan-1").schedule!;
+    const auditBefore = uow.state.audit.length;
+
+    const answer = loanWhatIf(ctx, { accountId: "loan-1" });
+    expect(Object.keys(answer).sort()).toEqual(["accountId", "baseline", "extras", "offset"]);
+    expect(answer.accountId).toBe("loan-1");
+    expect(answer.extras).toBeNull();
+    expect(answer.offset).toBeNull();
+    // The echo is the corrected walk from today: same payoff and interest the GET reports.
+    expect(answer.baseline.payoffDate).toBe(facts.payoffDate);
+    expect(answer.baseline.interestStillToPayCents).toBe(facts.interestStillToPayCents);
+    const hand = handWalk(59_077_213, "2026-08-15");
+    expect(answer.baseline.payoffDate).toBe(hand.payoffDate.toString());
+    expect(answer.baseline.monthsToPayoff).toBe(hand.monthsToPayoff);
+    expect(answer.baseline.interestStillToPayCents).toBe(hand.totalInterestCents);
+
+    // Nothing is persisted: no audit row, no ledger, snapshot or entry row.
+    expect(uow.state.audit.length).toBe(auditBefore);
+    expect(uow.state.transactions).toHaveLength(0);
+    expect(uow.state.balanceSnapshots).toHaveLength(0);
+    expect(uow.state.loanInterestEntries).toHaveLength(0);
+  });
+
+  it("answers monthly extras over the baseline, and hands the chart its points", () => {
+    const { ctx } = setup();
+    seedLoan(ctx);
+    const answer = loanWhatIf(ctx, { accountId: "loan-1", extraPerPeriodCents: 50_000 });
+    const hand = handWalk(59_077_213, "2026-08-15", { extraRepaymentCents: 50_000 });
+    expect(answer.extras).not.toBeNull();
+    expect(answer.extras!.payoffDate).toBe(hand.payoffDate.toString());
+    expect(answer.extras!.monthsToPayoff).toBe(hand.monthsToPayoff);
+    expect(answer.extras!.interestStillToPayCents).toBe(hand.totalInterestCents);
+    expect(answer.extras!.monthsSooner).toBe(answer.baseline.monthsToPayoff - hand.monthsToPayoff);
+    expect(answer.extras!.monthsSooner).toBeGreaterThan(0);
+    expect(answer.extras!.interestSavedCents).toBe(
+      answer.baseline.interestStillToPayCents - hand.totalInterestCents,
+    );
+    expect(answer.extras!.interestSavedCents).toBeGreaterThan(0);
+    // No cap recorded: the cap rule never trims and the card would show no cap line.
+    expect(answer.extras!.capped).toBe(false);
+    expect(answer.extras!.capCents).toBeNull();
+    expect(answer.extras!.usedThisFyCents).toBe(50_000 * 12);
+    // Scenario month-end points: from today's balance, down to zero at the scenario payoff.
+    expect(answer.extras!.points[0]).toEqual({ date: "2026-07-15", balanceCents: 59_077_213 });
+    expect(answer.extras!.points.at(-1)).toEqual({
+      date: hand.payoffDate.toString(),
+      balanceCents: 0,
+    });
+    // Points carry only what the chart line needs — the walk's rows never come through.
+    for (const point of answer.extras!.points) {
+      expect(Object.keys(point).sort()).toEqual(["balanceCents", "date"]);
+    }
+  });
+
+  it("applies a one-off once in its month; a date before today is refused", () => {
+    const { ctx, uow } = setup();
+    seedLoan(ctx);
+    const answer = loanWhatIf(ctx, {
+      accountId: "loan-1",
+      oneOffCents: 500_000,
+      oneOffDate: "2026-12-01",
+    });
+    const hand = handWalk(59_077_213, "2026-08-15", {
+      oneOffExtra: { effectiveFrom: "2026-12-01", cents: 500_000 },
+    });
+    expect(answer.extras!.payoffDate).toBe(hand.payoffDate.toString());
+    expect(answer.extras!.monthsSooner).toBeGreaterThan(0);
+
+    // A date inside the month that is running lands on the walk's first row.
+    const now = loanWhatIf(ctx, {
+      accountId: "loan-1",
+      oneOffCents: 500_000,
+      oneOffDate: "2026-07-20",
+    });
+    const first = handWalk(59_077_213, "2026-08-15", {
+      oneOffExtra: { effectiveFrom: "2026-08-15", cents: 500_000 },
+    });
+    expect(now.extras!.payoffDate).toBe(first.payoffDate.toString());
+
+    // Refusals, each writing nothing.
+    const auditBefore = uow.state.audit.length;
+    expectAppError(
+      () => loanWhatIf(ctx, { accountId: "loan-1", oneOffCents: 500_000 }),
+      "Validation",
+    );
+    expectAppError(
+      () =>
+        loanWhatIf(ctx, {
+          accountId: "loan-1",
+          oneOffCents: 500_000,
+          oneOffDate: "2026-07-14",
+        }),
+      "Validation",
+    );
+    expect(uow.state.audit.length).toBe(auditBefore);
+  });
+
+  it("trims to the yearly cap per the design-note example, half-even", () => {
+    const { ctx, clock } = setup();
+    setLoanTerms(ctx, {
+      accountId: "loan-1",
+      lender: "Demo Bank",
+      loanType: "principal_and_interest",
+      borrowedCents: 60_000_000,
+      startOn: "2026-01-15",
+      termMonths: 360,
+      repaymentCents: 200_000,
+      repaymentCadence: "fortnightly",
+      yearlyExtraCapCents: 10_000_00,
+    });
+    addLoanRateChange(ctx, { accountId: "loan-1", effectiveFrom: "2026-01-15", rate: "6" });
+    addLoanRateChange(ctx, { accountId: "loan-1", effectiveFrom: "2026-07-15", rate: "6.5" });
+    clock.set("2026-11-20T09:00:00Z");
+    const stillOwed = getLoanSchedule(ctx, "loan-1").schedule!.stillOwedCents;
+
+    // Nov 2026: $500/mo × 8 months to 30 Jun + a $5,000 Dec one-off = $9,000 of $10,000.
+    const under = loanWhatIf(ctx, {
+      accountId: "loan-1",
+      extraPerPeriodCents: 50_000,
+      oneOffCents: 500_000,
+      oneOffDate: "2026-12-10",
+    });
+    expect(under.extras!.capped).toBe(false);
+    expect(under.extras!.capCents).toBe(10_000_00);
+    expect(under.extras!.usedThisFyCents).toBe(50_000 * 8 + 500_000);
+
+    // $1,500/mo busts the cap: the one-off stays, the monthly falls to (cap − one-off) ÷ 8.
+    const over = loanWhatIf(ctx, {
+      accountId: "loan-1",
+      extraPerPeriodCents: 150_000,
+      oneOffCents: 500_000,
+      oneOffDate: "2026-12-10",
+    });
+    expect(over.extras!.capped).toBe(true);
+    expect(over.extras!.usedThisFyCents).toBe(1_000_000);
+    const hand = handWalk(stillOwed, "2026-12-20", {
+      extraRepaymentCents: 62_500,
+      oneOffExtra: { effectiveFrom: "2026-12-10", cents: 500_000 },
+    });
+    expect(over.extras!.payoffDate).toBe(hand.payoffDate.toString());
+    expect(over.extras!.monthsToPayoff).toBe(hand.monthsToPayoff);
+  });
+
+  it("excludes a one-off dated in the next financial year from the counter", () => {
+    const { ctx, clock } = setup();
+    setLoanTerms(ctx, {
+      accountId: "loan-1",
+      lender: "Demo Bank",
+      loanType: "principal_and_interest",
+      borrowedCents: 60_000_000,
+      startOn: "2026-01-15",
+      termMonths: 360,
+      repaymentCents: 200_000,
+      repaymentCadence: "fortnightly",
+      yearlyExtraCapCents: 10_000_00,
+    });
+    addLoanRateChange(ctx, { accountId: "loan-1", effectiveFrom: "2026-01-15", rate: "6" });
+    addLoanRateChange(ctx, { accountId: "loan-1", effectiveFrom: "2026-07-15", rate: "6.5" });
+    clock.set("2026-11-20T09:00:00Z");
+    const stillOwed = getLoanSchedule(ctx, "loan-1").schedule!.stillOwedCents;
+
+    // Aug 2027 sits in FY2028: this FY only counts the $100 monthly × 8 months.
+    const answer = loanWhatIf(ctx, {
+      accountId: "loan-1",
+      extraPerPeriodCents: 10_000,
+      oneOffCents: 900_000,
+      oneOffDate: "2027-08-01",
+    });
+    expect(answer.extras!.usedThisFyCents).toBe(10_000 * 8);
+    expect(answer.extras!.capped).toBe(false);
+    // The one-off still walks: it lands next FY, later than this FY's cap ever cares.
+    const hand = handWalk(stillOwed, "2026-12-20", {
+      extraRepaymentCents: 10_000,
+      oneOffExtra: { effectiveFrom: "2027-08-01", cents: 900_000 },
+    });
+    expect(answer.extras!.payoffDate).toBe(hand.payoffDate.toString());
+  });
+
+  it("answers the offset slider against the netted baseline, both directions", () => {
+    const { ctx, uow } = setup();
+    seedLoanWithOffset(ctx, uow, 1_850_000);
+    const facts = getLoanSchedule(ctx, "loan-1").schedule!;
+    // The baseline the slider compares against already nets today's offset balance.
+    const handBase = handWalk(facts.stillOwedCents, "2026-08-15", { offsetCents: 1_850_000 });
+    const answer = loanWhatIf(ctx, { accountId: "loan-1", offsetCents: 6_000_000 });
+    expect(answer.baseline.payoffDate).toBe(handBase.payoffDate.toString());
+    const handBigger = handWalk(facts.stillOwedCents, "2026-08-15", { offsetCents: 6_000_000 });
+    expect(answer.offset!.payoffDate).toBe(handBigger.payoffDate.toString());
+    expect(answer.offset!.monthsSooner).toBe(
+      answer.baseline.monthsToPayoff - handBigger.monthsToPayoff,
+    );
+    expect(answer.offset!.monthsSooner).toBeGreaterThan(0);
+    expect(answer.offset!.interestSavedCents).toBeGreaterThan(0);
+
+    // A smaller offset — down to zero, the tile's "vs no offset" run — runs and costs more.
+    const zero = loanWhatIf(ctx, { accountId: "loan-1", offsetCents: 0 });
+    expect(zero.offset!.monthsSooner).toBeLessThan(0);
+    expect(zero.offset!.interestSavedCents).toBeLessThan(0);
+    const handZero = handWalk(facts.stillOwedCents, "2026-08-15", { offsetCents: 0 });
+    expect(zero.offset!.payoffDate).toBe(handZero.payoffDate.toString());
+    // The extras answer never joins in: with or without extras typed, the offset answer is
+    // the same, and the extras answer ignores the slider too.
+    const both = loanWhatIf(ctx, {
+      accountId: "loan-1",
+      extraPerPeriodCents: 50_000,
+      offsetCents: 6_000_000,
+    });
+    expect(both.offset).toEqual(answer.offset);
+    const extrasOnly = loanWhatIf(ctx, { accountId: "loan-1", extraPerPeriodCents: 50_000 });
+    expect(both.extras).toEqual(extrasOnly.extras);
+  });
+
+  it("refuses an offset scenario on a loan with no offset account", () => {
+    const { ctx } = setup();
+    seedLoan(ctx);
+    expectAppError(
+      () => loanWhatIf(ctx, { accountId: "loan-1", offsetCents: 6_000_000 }),
+      "Validation",
+    );
+    expectAppError(() => loanWhatIf(ctx, { accountId: "loan-1", offsetCents: 0 }), "Validation");
+  });
+
+  it("guards like the GET and refuses malformed input before reading", () => {
+    const { ctx, uow, viewerA } = setup();
+    seedLoan(ctx);
+    expectAppError(() => loanWhatIf(viewerA, { accountId: "loan-hidden" }), "NotFound");
+    expectAppError(() => loanWhatIf(ctx, { accountId: "acc-main" }), "NotFound");
+    expectAppError(() => loanWhatIf(ctx, { accountId: "missing" }), "NotFound");
+    // A terms-free loan answers with the very message the writes give.
+    const bare = setup();
+    expect(() => loanWhatIf(bare.ctx, { accountId: "loan-1" })).toThrow(
+      LOAN_TERMS_REQUIRED_MESSAGE,
+    );
+    // Malformed amounts and shapes die in the schema: negative, fractional, unknown fields.
+    for (const body of [
+      { accountId: "loan-1", extraPerPeriodCents: -1 },
+      { accountId: "loan-1", extraPerPeriodCents: 1.5 },
+      { accountId: "loan-1", oneOffCents: "500000" },
+      { accountId: "loan-1", oneOffDate: "2026-13-45" },
+      { accountId: "loan-1", bogus: 1 },
+    ]) {
+      expect(() => loanWhatIf(ctx, body as never), JSON.stringify(body)).toThrow();
+    }
+    expect(uow.state.audit).toHaveLength(3); // only seedLoan's terms + two rate changes
   });
 });

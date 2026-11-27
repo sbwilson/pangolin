@@ -187,6 +187,9 @@ const monthYear = (day: string) => `${MONTHS[Number(day.slice(5, 7)) - 1]} ${day
 /** A literal to match on, for labels that contain `$` and `(0)`. */
 const literal = (text: string) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
 
+/** The write guard (story 1.5) demands our Origin on POSTs; browsers send it, the API context does not. */
+const ORIGIN = new URL(process.env.E2E_BASE_URL ?? "http://localhost:3000").origin;
+
 test("the seeded loan charts its balance lines, and an entered quarter draws one bar", async ({
   page,
 }) => {
@@ -278,4 +281,106 @@ test("the seeded loan charts its balance lines, and an entered quarter draws one
   await page.getByRole("button", { name: "Remove" }).click();
   await expect(bars).toHaveCount(0);
   await expect(barsCard.getByText("Add interest from a statement to see the split.")).toBeVisible();
+});
+
+// Story 14.4: the compute-only what-if cards. Figures come from the route itself; the page
+// must answer what the route answers, live, and persist nothing a reload could find.
+interface ApiWhatIf {
+  baseline: { payoffDate: string };
+  extras: { payoffDate: string } | null;
+  offset: { payoffDate: string; monthsSooner: number } | null;
+}
+
+test("the what-if cards answer live on the seeded loan and persist nothing", async ({ page }) => {
+  await signInWithPassword(page, loadAccount());
+  const list = await page.request.get("/api/accounts");
+  const accounts = ((await list.json()) as { accounts: ApiAccount[] }).accounts;
+  let loan: ApiAccount | undefined;
+  for (const candidate of accounts.filter((a) => a.type === "home_loan")) {
+    const res = await page.request.get(`/api/accounts/${candidate.id}/loan-schedule`);
+    const body = (await res.json()) as ApiLoanSchedule & {
+      schedule?: { terms?: { offsetAccountId?: string | null } } | null;
+    };
+    if (body.schedule !== null && body.schedule?.terms?.offsetAccountId) {
+      loan = candidate;
+      break;
+    }
+  }
+  expect(loan, "the tracer loan has terms and a linked offset").toBeDefined();
+  if (loan === undefined) return;
+  const scheduleUrl = `/api/accounts/${loan.id}/loan-schedule`;
+  const whatIfUrl = `/api/accounts/${loan.id}/loan-what-if`;
+  const facts = async () => (await (await page.request.get(scheduleUrl)).json()) as ApiLoanSchedule;
+  const ask = async (body: Record<string, unknown>) => {
+    const res = await page.request.post(whatIfUrl, { data: body, headers: { Origin: ORIGIN } });
+    expect(res.ok(), `the route answers, got ${res.status()}`).toBe(true);
+    return (await res.json()) as ApiWhatIf;
+  };
+  const before = await facts();
+  expect(before.schedule, "the seeded loan has a schedule").not.toBeNull();
+
+  await page.goto(`/accounts/${loan.id}`);
+  const card = page.getByTestId("loan-what-if-card");
+  await expect(card.getByText("Try it out. Nothing here is saved.")).toBeVisible();
+  await expect(card.getByText("Type an amount to see the difference.")).toBeVisible();
+  await expect(card.getByLabel("Extra every month")).toHaveValue("");
+
+  // $500.00 a month: the card, the Paid off tile and the chart line all answer the same run.
+  await card.getByLabel("Extra every month").fill("500");
+  const extrasAnswer = await ask({ extraPerPeriodCents: 50_000 });
+  expect(extrasAnswer.extras).not.toBeNull();
+  const extrasPayoff = monthYear(extrasAnswer.extras?.payoffDate ?? "");
+  await expect(card.getByText(extrasPayoff, { exact: true })).toBeVisible();
+  await expect(card.getByText(/sooner than /)).toBeVisible();
+  await expect(card.getByText("over the life of the loan")).toBeVisible();
+  // The seeded terms carry the $10,000.00 cap, so the contract line is named.
+  await expect(card.getByText(/Your contract caps extras at \$10,000 a year\./)).toBeVisible();
+  await expect(page.getByText(`· ${extrasPayoff} with your extras`)).toBeVisible();
+  const chart = page.getByTestId("loan-balance-chart");
+  await expect(chart).toHaveAttribute("aria-label", literal(`with extras, ${extrasPayoff}`));
+  // While the scenario drives the line, the cap-assumption caption steps aside.
+  await expect(page.getByText(/a year cap/)).toHaveCount(0);
+
+  // A one-off without its date is refused, and says so; the date answers it.
+  await card.getByLabel("One-off extra").fill("5000");
+  await expect(card.getByText("A one-off extra needs the date it is paid on")).toBeVisible();
+  const oneOffDate = shiftDay(localToday(), 10);
+  await card.getByLabel("One-off on").fill(oneOffDate);
+  await expect(card.getByText("A one-off extra needs the date it is paid on")).toHaveCount(0);
+  const both = await ask({ extraPerPeriodCents: 50_000, oneOffCents: 500_000, oneOffDate });
+  await expect(
+    card.getByText(monthYear(both.extras?.payoffDate ?? ""), { exact: true }),
+  ).toBeVisible();
+
+  // The offset slider: dragging it answers inside its own card.
+  const offsetCard = page.getByTestId("loan-offset-card");
+  await expect(offsetCard.getByText(/Offset .* today/)).toBeVisible();
+  const slider = offsetCard.getByTestId("loan-offset-slider");
+  await expect(offsetCard.getByTestId("loan-offset-caption")).toBeEmpty();
+  await slider.press("End");
+  // The slider's own max (4× today's balance, up to the next $10,000) is the figure typed
+  // field shows after End; ask the route for the same one rather than restating the seed.
+  const maxCents = await slider.evaluate((el) => Number((el as HTMLInputElement).max));
+  const maxAnswer = await ask({ offsetCents: maxCents });
+  expect(maxAnswer.offset).not.toBeNull();
+  expect(maxAnswer.offset?.monthsSooner).toBeGreaterThan(0);
+  await expect(offsetCard.getByTestId("loan-offset-caption")).toContainText(
+    `paid off ${monthYear(maxAnswer.offset?.payoffDate ?? "")}`,
+  );
+  await expect(offsetCard.getByTestId("loan-offset-caption")).toContainText("months sooner");
+
+  // Nothing was persisted: a reload finds nothing typed, the plain tile and line back, and
+  // the schedule route answers exactly as it did before the asking.
+  await page.reload();
+  await expect(card.getByLabel("Extra every month")).toHaveValue("");
+  await expect(card.getByLabel("One-off extra")).toHaveValue("");
+  await expect(page.getByText(/with your extras/)).toHaveCount(0);
+  await expect(offsetCard.getByTestId("loan-offset-caption")).toBeEmpty();
+  await expect(chart).toHaveAttribute(
+    "aria-label",
+    literal(`with extras, ${monthYear(before.schedule?.chart.payoffWithExtrasDate ?? "")}`),
+  );
+  const after = await facts();
+  expect(after.schedule?.payoffDate).toBe(before.schedule?.payoffDate);
+  expect(after.schedule?.stillOwedCents).toBe(before.schedule?.stillOwedCents);
 });

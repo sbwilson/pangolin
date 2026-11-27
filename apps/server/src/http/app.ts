@@ -137,6 +137,7 @@ import {
   listTags,
   listTaxCategories,
   listTransactions,
+  loanWhatIf,
   MAX_HANDOFF_BYTES,
   type MerchantsInput,
   me,
@@ -845,6 +846,14 @@ export function createApi(deps: ApiDeps) {
         },
         200,
       );
+    })
+    .post("/api/accounts/:id/loan-what-if", async (c) => {
+      // Story 14.4: "what if I pay extra?" and "what if my offset held more?" answered from
+      // a re-run walk. Compute-only, like `/api/planning/drawdowns/propose`: no `writable()`,
+      // no audit row, nothing persisted — the use case reads and answers.
+      const accountId = c.req.param("id");
+      const answer = loanWhatIf(ctx(c), await objectBody(c, { accountId }));
+      return c.json(answer, 200);
     })
     .post("/api/accounts/:id/loan-interest", async (c) => {
       // Story 14.2: one period's interest entered off a statement, stored exactly as typed;

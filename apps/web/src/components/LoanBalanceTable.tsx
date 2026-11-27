@@ -1,9 +1,10 @@
 // The balance chart's table mode (story 14.3): the same lines as the chart, one row per year,
 // each cell the value the line reaches as that year ends. A line that does not run through a
-// year leaves it blank — the table never guesses further than the chart draws.
+// year leaves it blank — the table never guesses further than the chart draws. Story 14.4: the
+// what-if override drives the extras column and footnote here exactly as it drives the canvas.
 import type { LoanChartPoint, LoanScheduleChart } from "../api.ts";
 import { formatCents } from "../lib/money.ts";
-import { monthYear } from "./LoanBalanceChart.tsx";
+import { extrasLine, monthYear } from "./LoanBalanceChart.tsx";
 
 /** One year of the chart: the label, then the year-end balance of every line that runs here. */
 export interface LoanBalanceYearRow {
@@ -28,11 +29,14 @@ function yearEndValue(points: readonly LoanChartPoint[], year: string): number |
   return value;
 }
 
-/** Every year any line touches, oldest first, with each line's year-end balance. */
-export function balanceByYear(chart: LoanScheduleChart): LoanBalanceYearRow[] {
-  const spans = [chart.actual, chart.projected, chart.withExtras ?? []].filter(
-    (points) => points.length > 0,
-  );
+/** Every year any line touches, oldest first, with each line's year-end balance. The
+ * what-if override, when present, stands in for the GET's extras run as on the canvas. */
+export function balanceByYear(
+  chart: LoanScheduleChart,
+  extrasOverride?: readonly LoanChartPoint[] | null | undefined,
+): LoanBalanceYearRow[] {
+  const extras = extrasLine(chart, extrasOverride).points ?? [];
+  const spans = [chart.actual, chart.projected, extras].filter((points) => points.length > 0);
   if (spans.length === 0) return [];
   const dates = spans.map((points) => points.map((p) => p.date));
   const first = Math.min(...dates.map((d) => Number(d[0]?.slice(0, 4) ?? 0)));
@@ -44,7 +48,7 @@ export function balanceByYear(chart: LoanScheduleChart): LoanBalanceYearRow[] {
       year,
       actual: yearEndValue(chart.actual, year),
       projected: yearEndValue(chart.projected, year),
-      withExtras: chart.withExtras === null ? null : yearEndValue(chart.withExtras, year),
+      withExtras: extras.length === 0 ? null : yearEndValue(extras, year),
     });
   }
   return rows;
@@ -52,12 +56,15 @@ export function balanceByYear(chart: LoanScheduleChart): LoanBalanceYearRow[] {
 
 export interface LoanBalanceTableProps {
   readonly chart: LoanScheduleChart;
+  /** Story 14.4: the what-if extras points, replacing the GET's cap run as on the canvas. */
+  readonly extrasOverride?: readonly LoanChartPoint[] | null | undefined;
 }
 
-export function LoanBalanceTable({ chart }: LoanBalanceTableProps) {
-  const rows = balanceByYear(chart);
+export function LoanBalanceTable({ chart, extrasOverride }: LoanBalanceTableProps) {
+  const extras = extrasLine(chart, extrasOverride);
+  const rows = balanceByYear(chart, extrasOverride);
   const hasProjected = chart.projected.length > 0;
-  const hasExtras = chart.withExtras !== null && chart.withExtras.length > 0;
+  const hasExtras = extras.points !== null && extras.points.length > 0;
 
   return (
     // biome-ignore lint/a11y/useSemanticElements: WCAG 2.1.1 scrollable table region
@@ -116,8 +123,8 @@ export function LoanBalanceTable({ chart }: LoanBalanceTableProps) {
       {hasProjected && (
         <p className="m-0 mt-2 text-xs text-muted-foreground">
           {`Paid off ${monthYear(chart.payoffDate)}`}
-          {hasExtras && chart.payoffWithExtrasDate !== null
-            ? ` · with extras ${monthYear(chart.payoffWithExtrasDate)}`
+          {hasExtras && extras.payoffDate !== null
+            ? ` · with extras ${monthYear(extras.payoffDate)}`
             : ""}
           .
         </p>

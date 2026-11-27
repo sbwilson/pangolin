@@ -445,6 +445,15 @@ export const MANIFEST: readonly ManifestEntry[] = [
   write("DELETE", "/api/accounts/:id/loan-interest/:entryId", {
     params: { id: "account", entryId: "loanInterestEntry" },
   }),
+  // Story 14.4: compute-only like `/api/planning/drawdowns/propose` — it reads a visible
+  // loan and answers a scenario; the visibility guard is its own (the seeded test 404s an
+  // invisible loan), and nothing is ever stored, so there is nothing to probe or undo.
+  {
+    kind: "exempt",
+    method: "POST",
+    path: "/api/accounts/:id/loan-what-if",
+    reason: "Calculates a what-if extras or offset scenario on a loan visible to the viewer.",
+  },
   read("/api/accounts/:id/snapshots", { params: { id: "account" } }),
   write("POST", "/api/accounts/:id/snapshots", {
     params: { id: "account" },
