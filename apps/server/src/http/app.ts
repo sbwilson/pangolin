@@ -9,6 +9,7 @@ import {
   acceptHandoffItem,
   acceptRuleOfferItem,
   acceptSuggestionItem,
+  addLoanInterestEntry,
   adjustBudgetLimitFromReviewAction,
   adjustBufferForMismatchAction,
   applyBufferDivert,
@@ -52,6 +53,7 @@ import {
   deleteCategory,
   deleteGoal,
   deleteLlmProvider,
+  deleteLoanInterestEntry,
   deletePayee,
   deletePayeeAlias,
   deleteRecurringSeries,
@@ -831,10 +833,31 @@ export function createApi(deps: ApiDeps) {
             payoffDate: schedule.payoffDate,
             nextDueDate: schedule.nextDueDate,
             interestPaidCents: schedule.interestPaidCents,
+            // The entered figures with their splits (story 14.2). The key stays absent with
+            // none, so the zero-entry payload is byte-identical to story 14.1's.
+            ...(schedule.interestEntries.length === 0
+              ? {}
+              : { interestEntries: schedule.interestEntries }),
           },
         },
         200,
       );
+    })
+    .post("/api/accounts/:id/loan-interest", async (c) => {
+      // Story 14.2: one period's interest entered off a statement, stored exactly as typed;
+      // the use case names every refusal and writes nothing on refusal.
+      writable();
+      const accountId = c.req.param("id");
+      const entry = addLoanInterestEntry(ctx(c), await objectBody(c, { accountId }));
+      return c.json({ entry }, 201);
+    })
+    .delete("/api/accounts/:id/loan-interest/:entryId", (c) => {
+      writable();
+      deleteLoanInterestEntry(ctx(c), {
+        accountId: c.req.param("id"),
+        entryId: c.req.param("entryId"),
+      });
+      return c.body(null, 204);
     })
     .get("/api/accounts/:id/snapshots", (c) => {
       const snapshots = listBalanceSnapshots(ctx(c), { accountId: c.req.param("id") });

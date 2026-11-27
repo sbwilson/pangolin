@@ -3473,6 +3473,21 @@ function loansRepo(working: MemoryState, check: () => void): LoanRepo {
         .filter((r) => r.accountId === accountId)
         .sort((a, b) => a.periodStart.localeCompare(b.periodStart));
     },
+    insertInterestEntry(row: LoanInterestEntryRow) {
+      check();
+      if (working.loanInterestEntries.some((r) => r.id === row.id)) {
+        throw new Error("UNIQUE constraint failed: loan_interest_entry.id");
+      }
+      working.loanInterestEntries.push(row);
+    },
+    findInterestEntry(accountId: Id<"Account">, id: Id<"LoanInterestEntry">) {
+      check();
+      return working.loanInterestEntries.find((r) => r.accountId === accountId && r.id === id);
+    },
+    deleteInterestEntry(id: Id<"LoanInterestEntry">) {
+      check();
+      working.loanInterestEntries = working.loanInterestEntries.filter((r) => r.id !== id);
+    },
     deleteForAccount(accountId: Id<"Account">) {
       check();
       working.loanInterestEntries = working.loanInterestEntries.filter(

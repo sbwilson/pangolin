@@ -1883,6 +1883,35 @@ function scenario(
       updatedAt: T,
     });
   });
+  // Entered interest figures (story 14.2): insert, find by (account, id) and delete by id
+  // agree on both adapters; another account's id reads as absent, and so does a unknown one.
+  const interestEntry = {
+    id: newId<"LoanInterestEntry">(),
+    accountId: leaveLoan,
+    periodStart: "2026-04-01",
+    periodEnd: "2026-06-30",
+    interestCents: 900_000,
+    source: "user" as const,
+    createdAt: T,
+    updatedAt: T,
+  };
+  step("interestEntry.insert", (r) => r.loans.insertInterestEntry(interestEntry));
+  step("interestEntry.insertTwice", (r) => r.loans.insertInterestEntry(interestEntry));
+  out["interestEntry.reads"] = tx((r) => [
+    r.loans.findInterestEntry(leaveLoan, interestEntry.id)?.periodEnd,
+    r.loans.findInterestEntry(leaveOffset, interestEntry.id),
+    r.loans.findInterestEntry(leaveLoan, "01J00000000000000000000NONE" as Id<"LoanInterestEntry">),
+    r.loans
+      .listInterestEntries(leaveLoan)
+      .map((e) => [e.periodStart, e.periodEnd, e.interestCents, e.source]),
+  ]);
+  out["interestEntry.delete"] = tx((r) => {
+    r.loans.deleteInterestEntry(interestEntry.id);
+    // Deleting again, or deleting an id that never was, changes nothing on either adapter.
+    r.loans.deleteInterestEntry(interestEntry.id);
+    r.loans.deleteInterestEntry("01J00000000000000000000NONE" as Id<"LoanInterestEntry">);
+    return r.loans.listInterestEntries(leaveLoan).map((e) => e.id);
+  });
   step("leave.loanRowsBlock", (r) => r.accounts.deleteRows(leaveLoan));
   // The offset account is held by the other loan's terms as much as by its own rows.
   step("leave.offsetRowsBlock", (r) => r.accounts.deleteRows(leaveOffset));

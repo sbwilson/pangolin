@@ -931,6 +931,17 @@ export interface LoanScheduleTerms {
   readonly offsetAccountId: string | null;
 }
 
+/** One entered interest period with the split the server worked out (story 14.2). */
+export interface LoanInterestEntryView {
+  readonly id: string;
+  readonly periodStart: string;
+  readonly periodEnd: string;
+  readonly interestCents: number;
+  /** `max(0, repayments due in the period − interest entered)`: what the period repaid. */
+  readonly principalCents: number;
+  readonly source: string;
+}
+
 /** The projected figures the loan detail shows. */
 export interface LoanScheduleFacts {
   readonly terms: LoanScheduleTerms;
@@ -945,6 +956,8 @@ export interface LoanScheduleFacts {
   readonly payoffDate: string;
   readonly nextDueDate: string;
   readonly interestPaidCents: number | null;
+  /** Entered figures, oldest first; the key is absent while none are entered (14.2). */
+  readonly interestEntries?: readonly LoanInterestEntryView[];
 }
 
 export interface LoanScheduleResult {
@@ -959,6 +972,31 @@ export async function fetchLoanSchedule(id: string): Promise<LoanScheduleResult>
   const res = await fetch(`/api/accounts/${encodeURIComponent(id)}/loan-schedule`);
   if (!res.ok) throw await apiError(res);
   return (await res.json()) as LoanScheduleResult;
+}
+
+/** Enters one period's interest off a statement (story 14.2); answers the stored row. */
+export async function addLoanInterestEntry(
+  accountId: string,
+  draft: {
+    readonly periodStart: string;
+    readonly periodEnd: string;
+    readonly interestCents: number;
+  },
+): Promise<LoanInterestEntryView> {
+  const { entry } = await sendJson<{ entry: LoanInterestEntryView }>(
+    "POST",
+    `/api/accounts/${encodeURIComponent(accountId)}/loan-interest`,
+    draft,
+  );
+  return entry;
+}
+
+/** Removes one entered interest period; the schedule re-projects without it (story 14.2). */
+export async function deleteLoanInterestEntry(accountId: string, entryId: string): Promise<void> {
+  await sendJson<void>(
+    "DELETE",
+    `/api/accounts/${encodeURIComponent(accountId)}/loan-interest/${encodeURIComponent(entryId)}`,
+  );
 }
 
 export const THEMES = [

@@ -666,12 +666,22 @@ export {
   updateTransactionInput,
 } from "./ledger/update-transaction.ts";
 export {
+  type AddLoanInterestEntryInput,
+  addLoanInterestEntry,
+  addLoanInterestEntryInput,
+  type DeleteLoanInterestEntryInput,
+  deleteLoanInterestEntry,
+  deleteLoanInterestEntryInput,
+  LOAN_TERMS_REQUIRED_MESSAGE,
+} from "./loans/loan-interest-entry.ts";
+export {
   type AddLoanRateChangeInput,
   addLoanRateChange,
   addLoanRateChangeInput,
 } from "./loans/loan-rate-change.ts";
 export {
   getLoanSchedule,
+  type LoanInterestEntryView,
   type LoanSchedule,
   monthlyEquivalentCents,
   nextDueDateAfter,

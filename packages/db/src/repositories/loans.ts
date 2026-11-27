@@ -81,6 +81,23 @@ export function createLoansRepo(orm: Orm, check: () => void): LoanRepo {
         .orderBy(asc(loanInterestEntry.periodStart))
         .all() as LoanInterestEntryRow[];
     },
+    insertInterestEntry: (row) => {
+      check();
+      orm.insert(loanInterestEntry).values(row).run();
+    },
+    findInterestEntry: (accountId, id) => {
+      check();
+      const row = orm
+        .select()
+        .from(loanInterestEntry)
+        .where(and(eq(loanInterestEntry.accountId, accountId), eq(loanInterestEntry.id, id)))
+        .get();
+      return row as LoanInterestEntryRow | undefined;
+    },
+    deleteInterestEntry: (id) => {
+      check();
+      orm.delete(loanInterestEntry).where(eq(loanInterestEntry.id, id)).run();
+    },
     deleteForAccount: (accountId) => {
       check();
       orm.delete(loanInterestEntry).where(eq(loanInterestEntry.accountId, accountId)).run();

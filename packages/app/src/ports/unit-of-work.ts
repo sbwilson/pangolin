@@ -1472,6 +1472,18 @@ export interface LoanRepo {
   insertRateChange(row: LoanRateChangeRow): void;
   /** The account's entered interest figures, oldest period first. */
   listInterestEntries(accountId: Id<"Account">): readonly LoanInterestEntryRow[];
+  /** Adds one entered interest figure; the id is new, so a second insert of it fails. */
+  insertInterestEntry(row: LoanInterestEntryRow): void;
+  /**
+   * The entered figure with that id on this account, or undefined. An id belonging to another
+   * account reads as absent, so a use case never learns it exists elsewhere.
+   */
+  findInterestEntry(
+    accountId: Id<"Account">,
+    id: Id<"LoanInterestEntry">,
+  ): LoanInterestEntryRow | undefined;
+  /** Removes the entry with that id; the use case proved ownership through the account first. */
+  deleteInterestEntry(id: Id<"LoanInterestEntry">): void;
   /**
    * Remove the account's terms, rate changes and interest entries (an account deletion,
    * which SQLite's uncascaded foreign keys otherwise refuse).

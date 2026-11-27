@@ -31,7 +31,11 @@ export type Entity =
   | "categoryGroup"
   | "category"
   | "taxCategory"
-  | "importBatch";
+  | "importBatch"
+  // Story 14.2: a loan's entered interest periods. Not privately ownable on its own — an entry
+  // is as private as the loan account that carries it, and every route reaching one names the
+  // account, which the suite aims at A's private accounts.
+  | "loanInterestEntry";
 
 /** The entities partner A can own privately; the others are household-wide. */
 export const PRIVATE_ENTITIES: readonly Entity[] = [
@@ -431,6 +435,16 @@ export const MANIFEST: readonly ManifestEntry[] = [
   }),
   read("/api/accounts/:id/balance", { params: { id: "account" } }),
   read("/api/accounts/:id/loan-schedule", { params: { id: "account" } }),
+  // Story 14.2: entering and removing a statement period. Both are guarded by the loan
+  // account, which the suite aims at A's private accounts; the entry id reads as absent on
+  // any account B can see, so it is not an aim point of its own.
+  write("POST", "/api/accounts/:id/loan-interest", {
+    params: { id: "account" },
+    body: () => ({ periodStart: posted, periodEnd: "2026-07-31", interestCents: 100 }),
+  }),
+  write("DELETE", "/api/accounts/:id/loan-interest/:entryId", {
+    params: { id: "account", entryId: "loanInterestEntry" },
+  }),
   read("/api/accounts/:id/snapshots", { params: { id: "account" } }),
   write("POST", "/api/accounts/:id/snapshots", {
     params: { id: "account" },

@@ -1,12 +1,24 @@
-// The loan section on the account page (story 14.1): a `home_loan`'s facts, worked from its
-// terms and rate series by GET /api/accounts/:id/loan-schedule. Copy follows the Loan Detail
-// screen (EXPERIENCE.md § Loan Detail, mockups/key-loan-detail.html): the header line, the
-// "% repaid · next $Y on <date>" progress line, four KPI tiles, and the estimate caption.
+// The loan section on the account page (stories 14.1 + 14.2): a `home_loan`'s facts, worked
+// from its terms and rate series by GET /api/accounts/:id/loan-schedule. Copy follows the Loan
+// Detail screen (EXPERIENCE.md § Loan Detail, mockups/key-loan-detail.html): the header line,
+// the "% repaid · next $Y on <date>" progress line, four KPI tiles, the estimate caption, and
+// the interest entered off statements with its per-period split (14.2).
 // A loan whose terms or starting rate are not recorded yet is offered the chance to add
 // them — the server answers 200 with no schedule, so this is a message, never an error.
-import { useQuery } from "@tanstack/react-query";
-import { type AccountView, fetchLoanSchedule, type Me } from "../api.ts";
-import { formatCents } from "../lib/money.ts";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import {
+  type AccountView,
+  addLoanInterestEntry,
+  deleteLoanInterestEntry,
+  fetchLoanSchedule,
+  type LoanInterestEntryView,
+  type Me,
+} from "../api.ts";
+import { formatCents, parseCents } from "../lib/money.ts";
+
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : "Something went wrong";
 
 const LOAN_TYPE_LABEL: Readonly<Record<string, string>> = {
   principal_and_interest: "Principal & interest",
@@ -165,7 +177,165 @@ export function LoanSection({
       <p className="m-0 mt-3 text-xs text-muted-foreground">
         Estimate: worked out from the rate and term.
       </p>
+      <InterestEntries accountId={account.id} entries={facts.interestEntries ?? []} />
     </section>
+  );
+}
+
+/**
+ * The interest entered off statements (story 14.2): newest period first, each showing the
+ * split the server worked out; the form sends exactly what was typed and the list refreshes
+ * with the schedule. A refusal is shown, never swallowed.
+ */
+function InterestEntries({
+  accountId,
+  entries,
+}: {
+  accountId: string;
+  entries: readonly LoanInterestEntryView[];
+}) {
+  const queryClient = useQueryClient();
+  const [adding, setAdding] = useState(false);
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+  const [amount, setAmount] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const refresh = () =>
+    void queryClient.invalidateQueries({ queryKey: ["accounts", "loan-schedule", accountId] });
+  const add = useMutation({
+    mutationFn: () => {
+      const cents = parseCents(amount);
+      if (cents === undefined || cents < 0) {
+        throw new Error("Enter the interest as an amount, like 9000.00");
+      }
+      return addLoanInterestEntry(accountId, {
+        periodStart: start,
+        periodEnd: end,
+        interestCents: cents,
+      });
+    },
+    onSuccess: () => {
+      setAdding(false);
+      setStart("");
+      setEnd("");
+      setAmount("");
+      setNotice(null);
+      refresh();
+    },
+    onError: (error) => setNotice(messageOf(error)),
+  });
+  const remove = useMutation({
+    mutationFn: (entryId: string) => deleteLoanInterestEntry(accountId, entryId),
+    onSuccess: () => {
+      setNotice(null);
+      refresh();
+    },
+    onError: (error) => setNotice(messageOf(error)),
+  });
+  const newestFirst = entries.slice().sort((x, y) => y.periodEnd.localeCompare(x.periodEnd));
+  return (
+    <div className="mt-4 border-t border-border pt-3">
+      <h4 className="m-0 text-sm font-semibold text-foreground">Interest you’ve entered</h4>
+      {notice !== null && (
+        <div
+          role="alert"
+          className="mt-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs font-medium text-destructive"
+        >
+          {notice}
+        </div>
+      )}
+      {newestFirst.length === 0 ? (
+        <p className="m-0 mt-1 text-sm text-muted-foreground">
+          Add interest from a statement to see the split.
+        </p>
+      ) : (
+        <ul className="m-0 mt-2 list-none p-0">
+          {newestFirst.map((entry) => (
+            <li
+              key={entry.id}
+              className="flex items-center justify-between gap-3 border-b border-border py-2 last:border-b-0"
+            >
+              <span className="text-sm tabular-nums">
+                <b>
+                  {dayMonthYear(entry.periodStart)} – {dayMonthYear(entry.periodEnd)}
+                </b>
+                {` · ${formatCents(entry.interestCents)} interest · ${formatCents(entry.principalCents)} to principal`}
+              </span>
+              <button
+                type="button"
+                className="shrink-0 text-sm text-muted-foreground underline hover:text-foreground"
+                onClick={() => remove.mutate(entry.id)}
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {adding ? (
+        <form
+          className="mt-3 flex flex-wrap items-end gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            add.mutate();
+          }}
+        >
+          <label className="text-xs text-muted-foreground">
+            Period start
+            <input
+              type="date"
+              className="mt-1 block rounded-md border border-border bg-background px-2 py-1 text-sm text-foreground"
+              value={start}
+              onChange={(event) => setStart(event.target.value)}
+            />
+          </label>
+          <label className="text-xs text-muted-foreground">
+            Period end
+            <input
+              type="date"
+              className="mt-1 block rounded-md border border-border bg-background px-2 py-1 text-sm text-foreground"
+              value={end}
+              onChange={(event) => setEnd(event.target.value)}
+            />
+          </label>
+          <label className="text-xs text-muted-foreground">
+            Interest from the statement
+            <input
+              type="text"
+              inputMode="decimal"
+              className="mt-1 block rounded-md border border-border bg-background px-2 py-1 text-sm text-foreground"
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
+            />
+          </label>
+          <button
+            type="submit"
+            className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-50"
+            disabled={add.isPending || start === "" || end === "" || amount === ""}
+          >
+            Add
+          </button>
+          <button
+            type="button"
+            className="text-sm text-muted-foreground underline hover:text-foreground"
+            onClick={() => {
+              setAdding(false);
+              setNotice(null);
+            }}
+          >
+            Cancel
+          </button>
+        </form>
+      ) : (
+        <button
+          type="button"
+          className="mt-2 text-sm text-primary underline"
+          onClick={() => setAdding(true)}
+        >
+          + Add from a statement
+        </button>
+      )}
+    </div>
   );
 }
 

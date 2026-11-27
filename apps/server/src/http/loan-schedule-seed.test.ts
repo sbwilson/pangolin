@@ -124,6 +124,31 @@ async function get(path: string, user = "user-a"): Promise<{ status: number; bod
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 
+/** A write probe: the same session cookie as `get`, plus the Origin the CSRF guard expects. */
+async function send(
+  method: "POST" | "DELETE",
+  path: string,
+  body?: unknown,
+  user = "user-a",
+): Promise<{ status: number; body: any }> {
+  const res = await app.request(`http://localhost:3000${path}`, {
+    method,
+    headers: {
+      cookie: `session=${user}`,
+      origin: "http://localhost:3000",
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return { status: res.status, body: await res.json().catch(() => null) };
+}
+
+const interestAuditRows = () =>
+  db
+    .prepare("SELECT action FROM audit_log WHERE entity = 'loan_interest_entry' ORDER BY rowid")
+    .pluck()
+    .all() as string[];
+
 describe("GET /api/accounts/:id/loan-schedule on the seeded world", () => {
   const id = () => accountIdByName("Fortnightly home loan");
 
@@ -219,5 +244,160 @@ describe("GET /api/accounts/:id/loan-schedule on the seeded world", () => {
       };
     expect(count("loan_terms").n).toBe(1);
     expect(count("loan_rate_change").n).toBe(2);
+  });
+});
+
+// Story 14.2: an interest figure entered off a statement corrects the projection. These run
+// after every 14.1 pin above, add one quarter, and remove it again, so the pure pins stay
+// meaningful and the roundtrip proves both directions on the same seeded loan.
+describe("loan interest entered from a statement (story 14.2)", () => {
+  const id = () => accountIdByName("Fortnightly home loan");
+  const quarter = { periodStart: "2026-04-01", periodEnd: "2026-06-30", interestCents: 900_000 };
+
+  it("carries no interestEntries key while none are entered", async () => {
+    const { body } = await get(`/api/accounts/${id()}/loan-schedule`);
+    expect("interestEntries" in body.schedule).toBe(false);
+    expect(interestAuditRows()).toEqual([]);
+  });
+
+  it("refuses the terms-free loan with the terms message", async () => {
+    const { status, body } = await send(
+      "POST",
+      `/api/accounts/${accountIdByName("Joint home loan")}/loan-interest`,
+      quarter,
+    );
+    expect(status).toBe(400);
+    expect(body.error.message).toBe("Add the loan’s rate and term to see the schedule");
+  });
+
+  it("refuses a bad period by name and writes nothing", async () => {
+    const loan = id();
+    const before = await get(`/api/accounts/${loan}/loan-schedule`);
+    const bad: Array<
+      [{ periodStart: string; periodEnd: string; interestCents?: unknown }, string]
+    > = [
+      [
+        { periodStart: "2026-06-30", periodEnd: "2026-04-01", interestCents: 100 },
+        "must end after it starts",
+      ],
+      [
+        { periodStart: "2025-12-01", periodEnd: "2026-01-01", interestCents: 100 },
+        "cannot start before the loan starts",
+      ],
+    ];
+    for (const [draft, phrase] of bad) {
+      const { status, body } = await send("POST", `/api/accounts/${loan}/loan-interest`, {
+        ...quarter,
+        ...draft,
+      });
+      expect(status, JSON.stringify(draft)).toBe(400);
+      expect(body.error.message, JSON.stringify(draft)).toContain(phrase);
+    }
+    // A malformed amount is refused by the schema before anything is read or written.
+    for (const interestCents of [-1, 1.5, "900000", null]) {
+      const { status } = await send("POST", `/api/accounts/${loan}/loan-interest`, {
+        ...quarter,
+        interestCents,
+      });
+      expect(status, String(interestCents)).toBe(400);
+    }
+    const after = await get(`/api/accounts/${loan}/loan-schedule`);
+    expect(after.body).toEqual(before.body);
+    expect(interestAuditRows()).toEqual([]);
+  });
+
+  it("adds the quarter: 201, the entry as typed, and every tile re-projected from the anchor", async () => {
+    const { status, body } = await send("POST", `/api/accounts/${id()}/loan-interest`, quarter);
+    expect(status).toBe(201);
+    expect(body.entry).toMatchObject({
+      accountId: id(),
+      periodStart: "2026-04-01",
+      periodEnd: "2026-06-30",
+      interestCents: 900_000,
+      source: "user",
+    });
+
+    const { body: read } = await get(`/api/accounts/${id()}/loan-schedule`);
+    const facts = read.schedule;
+    expect(facts.interestPaidCents).toBe(900_000);
+    // The anchored walk: estimate at 2026-03-15 was 59,597,997; six fortnightly repayments of
+    // $2,000.00 fell due inside the quarter, and $9,000.00 of interest was entered, so the
+    // balance carried is 59,297,997 and the July restart runs from there.
+    expect(facts.stillOwedCents).toBe(59_161_154);
+    expect(facts.repaidPercent).toBe(1);
+    expect(facts.payoffDate).toBe("2047-05-01");
+    expect(facts.monthsToPayoff).toBe(255);
+    expect(facts.totalInterestCents).toBe(49_943_279);
+    expect(facts.interestStillToPayCents).toBe(48_746_789);
+    expect(facts.interestEntries).toEqual([
+      {
+        id: body.entry.id,
+        periodStart: "2026-04-01",
+        periodEnd: "2026-06-30",
+        interestCents: 900_000,
+        principalCents: 300_000,
+        source: "user",
+      },
+    ]);
+    expect(interestAuditRows()).toEqual(["create"]);
+
+    // With the quarter entered, an overlapping period is refused by name and nothing is written.
+    const overlap = await send("POST", `/api/accounts/${id()}/loan-interest`, {
+      periodStart: "2026-06-01",
+      periodEnd: "2026-07-31",
+      interestCents: 100,
+    });
+    expect(overlap.status).toBe(400);
+    expect(overlap.body.error.message).toContain(
+      "overlaps the entered period 2026-04-01 to 2026-06-30",
+    );
+    expect(interestAuditRows()).toEqual(["create"]);
+  });
+
+  it("answers 404, not 403, for what the viewer cannot see or never was", async () => {
+    const hidden = accountIdByName("Person A private");
+    // POST the collection path so the answer comes from the visibility guard, not from Hono
+    // finding no route; DELETE takes the suffixed path, where the entry id is unknown and the
+    // account invisible.
+    expect(
+      (await send("POST", `/api/accounts/${hidden}/loan-interest`, quarter, "user-b")).status,
+    ).toBe(404);
+    expect(
+      (await send("DELETE", `/api/accounts/${hidden}/loan-interest/whatever`, undefined, "user-b"))
+        .status,
+    ).toBe(404);
+    // A non-loan account reads the same, and so does a foreign or unknown entry id.
+    expect(
+      (
+        await send(
+          "POST",
+          `/api/accounts/${accountIdByName("Joint everyday")}/loan-interest`,
+          quarter,
+        )
+      ).status,
+    ).toBe(404);
+    expect((await send("DELETE", `/api/accounts/${id()}/loan-interest/no-such-entry`)).status).toBe(
+      404,
+    );
+  });
+
+  it("removes the entry: 204, and every 14.1 pin returns", async () => {
+    const { body } = await get(`/api/accounts/${id()}/loan-schedule`);
+    const entryId = body.schedule.interestEntries[0].id as string;
+    const removed = await send("DELETE", `/api/accounts/${id()}/loan-interest/${entryId}`);
+    expect(removed.status).toBe(204);
+
+    const { body: read } = await get(`/api/accounts/${id()}/loan-schedule`);
+    const facts = read.schedule;
+    expect(facts.interestPaidCents).toBeNull();
+    expect("interestEntries" in facts).toBe(false);
+    expect(facts.stillOwedCents).toBe(59_077_213);
+    expect(facts.repaidPercent).toBe(2);
+    expect(facts.payoffDate).toBe("2047-04-15");
+    expect(facts.monthsToPayoff).toBe(256);
+    expect(facts.totalInterestCents).toBe(50_619_012);
+    expect(facts.interestStillToPayCents).toBe(48_508_468);
+    // The story's manual check: create and delete leave exactly two audit rows behind.
+    expect(interestAuditRows()).toEqual(["create", "delete"]);
   });
 });

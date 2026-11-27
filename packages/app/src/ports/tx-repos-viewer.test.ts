@@ -140,6 +140,12 @@ const VIEWERLESS: Readonly<Record<string, string>> = {
     "a new row; the use case checked the account with findVisible and holds its terms",
   "LoanRepo.listInterestEntries":
     "reads an account's entered interest figures after the use case checked it with findVisible",
+  "LoanRepo.insertInterestEntry":
+    "a new row; the use case checked the account with findVisible and holds its terms",
+  "LoanRepo.findInterestEntry":
+    "reads one entered figure of an account the use case checked with findVisible; another account's id reads as absent",
+  "LoanRepo.deleteInterestEntry":
+    "deletes an entry the use case found by id on an account it checked with findVisible",
   "LoanRepo.deleteForAccount":
     "hard-deletes an account's own loan rows during the leave's account deletion (AD-18)",
   "LoanRepo.clearOffsetTo":

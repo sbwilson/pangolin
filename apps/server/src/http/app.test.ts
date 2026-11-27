@@ -1242,7 +1242,9 @@ describe("/api/accounts", () => {
     const deleting = routes.filter((r) => r.method === "DELETE" || r.method === "ALL");
     // The scan is live: some DELETE route exists (transactions), so a missing one would show.
     expect(routes.some((r) => r.method === "DELETE")).toBe(true);
-    expect(deleting.filter((r) => /account/i.test(r.path))).toEqual([]);
+    // What must never exist is a route whose target is the account row itself; deleting a
+    // thing that hangs off an account (an entered statement period, story 14.2) is allowed.
+    expect(deleting.filter((r) => /^\/api\/accounts\/?(:id)?$/.test(r.path))).toEqual([]);
   });
 
   it("refuses an id or unknown field in a create body, and a bad balance query", async () => {

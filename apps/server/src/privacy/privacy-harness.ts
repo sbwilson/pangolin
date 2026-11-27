@@ -10,6 +10,7 @@ import {
   type AccountRepo,
   type ActivityRepo,
   type AuditRepo,
+  addLoanInterestEntry,
   BACKUP_DRILL_JOB,
   type Clock,
   closeAccount,
@@ -728,6 +729,16 @@ function sharedProbeData(db: Db, b: UseCaseContext, aId: string): Shared {
       .listOpenFor(b.viewer)
       .find((item) => item.personId === privateB.owners[0]?.personId),
   );
+  // An entered interest period on the seed's tracer loan (story 14.2): the well-formed id B
+  // holds while the suite aims the loan account. Shared, like the loan itself.
+  const tracerLoan = accounts.find((account) => account.name === "Fortnightly home loan");
+  if (tracerLoan === undefined) throw new Error("The seed has no tracer loan");
+  const interestEntry = addLoanInterestEntry(b, {
+    accountId: tracerLoan.id,
+    periodStart: "2026-04-01",
+    periodEnd: "2026-06-30",
+    interestCents: 900_000,
+  });
   return {
     account: [joint.id, jointSavings.id, privateB.id],
     transaction: [first, second],
@@ -743,6 +754,7 @@ function sharedProbeData(db: Db, b: UseCaseContext, aId: string): Shared {
     institution: [listInstitutions(b)[0]?.id as string],
     notice: [notice?.id as string],
     importBatch: ["01J00000000000000000B00CH1"],
+    loanInterestEntry: [interestEntry.id],
   };
 }
 
