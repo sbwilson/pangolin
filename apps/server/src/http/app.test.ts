@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type AttachmentRow,
+  addLoanRateChange,
   BILL_ALERT_MISSED_PAYMENT_REVIEW,
   budgetEntityRef,
   budgetOverBudgetDedupeKey,
@@ -31,6 +32,7 @@ import {
   type PdfTextExtractor,
   personViewer,
   raiseReviewItem,
+  setLoanTerms,
   systemClock,
   type UnitOfWork,
   type UseCaseContext,
@@ -4317,6 +4319,134 @@ not-a-date,-12.00,"BOOKSTORE",988.00`;
       body: JSON.stringify({ rowId: setAsideRow.id }),
     });
     expect(again.status).toBe(404);
+  });
+
+  // Story 14.6: the same route with a `rate_change` proposal. The write is a rate on the
+  // loan, never a transaction: the batch count, the ledger and the money stay as they were.
+  it("POST /api/review/:id/confirm-proposal records a rate_change and returns 204", async () => {
+    const db = openDb();
+    const { sys, d } = seed(db);
+    const app = createApp(d);
+
+    const loan = createAccount(sys, {
+      name: "Home loan",
+      type: "home_loan",
+      currency: "AUD",
+      isPrivate: false,
+      owners: [{ personId: alex, shareBp: 10000 }],
+    });
+    setLoanTerms(sys, {
+      accountId: loan,
+      lender: "Harbour Bank",
+      loanType: "principal_and_interest",
+      borrowedCents: 40_000_000,
+      startOn: "2026-01-15",
+      termMonths: 240,
+      repaymentCents: 286_575,
+      repaymentCadence: "monthly",
+    });
+    addLoanRateChange(sys, { accountId: loan, effectiveFrom: "2026-01-15", rate: "6" });
+
+    const csv = `01/09/2026,-50.00,"GROCER",1000.00
+not-a-date,-12.00,"BOOKSTORE",988.00`;
+
+    const importRes = importStatement(sys, {
+      accountId: loan,
+      format: "commbank_csv",
+      content: csv,
+    });
+
+    const item = defined(
+      d.uow.read((r) =>
+        r.reviewItems
+          .listOpenFor(sys.viewer)
+          .find((ri) => ri.dedupeKey === `import.set_aside:${importRes.batchId}`),
+      ),
+      "set-aside review item",
+    );
+    const setAsideRow = defined(
+      d.uow
+        .read((r) => r.importRows.listForBatch(sys.viewer, importRes.batchId))
+        .find((r) => r.status === "set_aside"),
+      "set-aside import row",
+    );
+
+    write(sys, (tx) => {
+      tx.importRows.updateProposal(
+        setAsideRow.id,
+        JSON.stringify({ kind: "rate_change", ratePercent: "5.99", effectiveFrom: "2026-09-01" }),
+        "2026-09-27T12:00:00Z",
+      );
+    });
+
+    // The Loan detail's pending line: the schedule counts the open proposal before the confirm.
+    const pendingRes = await app.request(`/api/accounts/${loan}/loan-schedule`, { headers: json });
+    expect(pendingRes.status).toBe(200);
+    const pending = (await pendingRes.json()) as {
+      pendingRateChangeProposals: number;
+    };
+    expect(pending.pendingRateChangeProposals).toBe(1);
+
+    const res = await app.request(`/api/review/${item.id}/confirm-proposal`, {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ rowId: setAsideRow.id }),
+    });
+    expect(res.status).toBe(204);
+
+    // The in-force rate, and nothing else moved: the imported row's ledger count and the
+    // batch's new_count stay exactly as the import left them.
+    expect(
+      db
+        .prepare(
+          "SELECT effective_from, rate FROM loan_rate_change WHERE account_id = ? ORDER BY effective_from",
+        )
+        .all(loan),
+    ).toEqual([
+      { effective_from: "2026-01-15", rate: "6" },
+      { effective_from: "2026-09-01", rate: "5.99" },
+    ]);
+    expect(
+      db.prepare('SELECT count(*) FROM "transaction" WHERE account_id = ?').pluck().get(loan),
+    ).toBe(1);
+    expect(
+      db.prepare("SELECT new_count FROM import_batch WHERE id = ?").pluck().get(importRes.batchId),
+    ).toBe(1);
+    // The confirm's own audit: the seed wrote one `create`, the confirm another.
+    expect(
+      db
+        .prepare(
+          "SELECT count(*) FROM audit_log WHERE entity = 'loan_rate_change' AND account_id = ? AND action = 'create'",
+        )
+        .pluck()
+        .get(loan),
+    ).toBe(2);
+
+    // And the detail's schedule answers the new rate with no pending proposal left.
+    const scheduleRes = await app.request(`/api/accounts/${loan}/loan-schedule`, {
+      headers: json,
+    });
+    expect(scheduleRes.status).toBe(200);
+    const schedule = (await scheduleRes.json()) as {
+      schedule: { currentRate: string } | null;
+      pendingRateChangeProposals: number;
+    };
+    expect(schedule.schedule?.currentRate).toBe("5.99");
+    expect(schedule.pendingRateChangeProposals).toBe(0);
+  });
+
+  // Demo mode is read-only, so no proposal confirms there.
+  it("POST /api/review/:id/confirm-proposal is read-only in demo mode", async () => {
+    const db = openDb();
+    seed(db);
+    const app = createApp(deps(db, { kind: "demo" }));
+
+    const res = await app.request("/api/review/any-id/confirm-proposal", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ rowId: "any-row" }),
+    });
+    expect(res.status).toBe(409);
   });
 
   it("POST /api/review/:id/interpret-rows returns 404 for unknown item", async () => {

@@ -311,6 +311,7 @@ describe("ReviewPage", () => {
             rawLine: "31/09/2026,-36.00,BWS NEWTOWN",
             reason: "Bad date",
             proposal: {
+              kind: "transaction",
               postedOn: "2026-09-30",
               amountCents: -3600,
               description: "BWS NEWTOWN",
@@ -354,6 +355,51 @@ describe("ReviewPage", () => {
     await user.click(confirmBtn);
     expect(api.reviewAction).toHaveBeenLastCalledWith("item-import.set_aside", "confirm-proposal", {
       rowId: "row-prop-1",
+    });
+  });
+
+  it("renders a rate_change proposal with its own copy and no Edit prefill, and confirms it", async () => {
+    const user = userEvent.setup();
+    const rateCard: ReviewCard = {
+      id: "item-import.set_aside",
+      kind: "import.set_aside",
+      createdAt: "2026-10-20T10:00:00.000Z",
+      accountId: null,
+      detail: {
+        type: "batch",
+        source: "commbank_csv",
+        accountName: "Home loan",
+        rows: [
+          {
+            id: "row-rate-1",
+            rowNumber: 1,
+            rawLine: "VARIABLE RATE CHANGE 5.99% EFF 01/11",
+            reason: "Unreadable row",
+            proposal: {
+              kind: "rate_change",
+              ratePercent: "5.99",
+              effectiveFrom: "2026-11-01",
+              confidence: 0.9,
+              explanation: null,
+            },
+          },
+        ],
+      },
+    };
+    vi.mocked(api.fetchReviewItems).mockResolvedValue([rateCard]);
+    renderPage();
+
+    const el = await cardOf("import.set_aside");
+    // The card copy (Q3-A): what the model proposed and nothing else.
+    expect(within(el).getByText("AI proposal:")).toBeTruthy();
+    expect(within(el).getByText(/rate change to 5\.99% from 1 Nov 2026/)).toBeTruthy();
+    expect(within(el).getByText("(90% sure)")).toBeTruthy();
+    // The Edit prefill is transaction-only.
+    expect(within(el).queryByRole("button", { name: "Edit" })).toBeNull();
+
+    await user.click(within(el).getByRole("button", { name: "Confirm" }));
+    expect(api.reviewAction).toHaveBeenLastCalledWith("item-import.set_aside", "confirm-proposal", {
+      rowId: "row-rate-1",
     });
   });
 

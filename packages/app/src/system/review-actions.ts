@@ -35,11 +35,11 @@ import {
   recheckPdfStatement,
 } from "../imports/pdf-review.ts";
 import {
+  type ConfirmSetAsideProposalResult,
   confirmSetAsideProposal,
   type DiscardSetAsideRowInput,
   discardSetAsideRow,
   type FixSetAsideRowInput,
-  type FixSetAsideRowResult,
   fixSetAsideRow,
   IMPORT_SET_ASIDE_REVIEW,
   type InterpretSetAsideRowsContext,
@@ -377,11 +377,14 @@ export type ConfirmSetAsideProposalItemInput = {
   readonly rowId: string;
 };
 
-/** Confirms an AI proposal on a set-aside row and commits it to the ledger. */
+/**
+ * Confirms an AI proposal on a set-aside row: a transaction commits to the ledger, a
+ * `rate_change` records the loan's rate and writes no ledger row (story 14.6).
+ */
 export function confirmSetAsideProposalItem(
   ctx: UseCaseContext,
   input: ConfirmSetAsideProposalItemInput,
-): FixSetAsideRowResult {
+): ConfirmSetAsideProposalResult {
   if (!input.rowId) {
     throw new AppError("Validation", "rowId is required");
   }

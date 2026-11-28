@@ -421,6 +421,7 @@ export function createUnitOfWork(db: Db): UnitOfWork {
             importRows: {
               listForBatch: repos.importRows.listForBatch,
               find: repos.importRows.find,
+              listPendingProposalsForAccount: repos.importRows.listPendingProposalsForAccount,
             },
             importHandoffs: {
               findForRecipient: repos.importHandoffs.findForRecipient,

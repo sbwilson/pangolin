@@ -816,12 +816,19 @@ export function createApi(deps: ApiDeps) {
       // Story 14.1: the loan detail's facts, worked from the terms and rate series; a
       // terms-free loan answers 200 with `schedule: null`. The month-by-month rows stay off
       // the wire — story 14.3's chart series go through, the raw schedule never does.
-      const { accountId, accountName, schedule } = getLoanSchedule(ctx(c), c.req.param("id"));
-      if (schedule === null) return c.json({ accountId, accountName, schedule: null }, 200);
+      const { accountId, accountName, schedule, pendingRateChangeProposals } = getLoanSchedule(
+        ctx(c),
+        c.req.param("id"),
+      );
+      if (schedule === null) {
+        return c.json({ accountId, accountName, schedule: null, pendingRateChangeProposals }, 200);
+      }
       return c.json(
         {
           accountId,
           accountName,
+          // Story 14.6: open rate-change proposals waiting in Needs review for this loan.
+          pendingRateChangeProposals,
           schedule: {
             terms: schedule.terms,
             rateChanges: schedule.rateChanges,

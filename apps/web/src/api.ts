@@ -1008,6 +1008,8 @@ export interface LoanScheduleResult {
   readonly accountName: string;
   /** Null for a loan whose terms or starting rate are not recorded: the view offers to add them. */
   readonly schedule: LoanScheduleFacts | null;
+  /** Story 14.6: open rate-change proposals waiting in Needs review for this loan. */
+  readonly pendingRateChangeProposals: number;
 }
 
 /** The loan detail's figures; a terms-free loan answers 200 with `schedule: null`. */

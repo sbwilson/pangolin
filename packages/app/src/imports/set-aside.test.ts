@@ -2,6 +2,9 @@ import { Temporal } from "@pangolin/shared/temporal";
 import { describe, expect, it } from "vitest";
 import { AppError } from "../errors.ts";
 import { createIdGenerator } from "../ids.ts";
+import { addLoanRateChange } from "../loans/loan-rate-change.ts";
+import { getLoanSchedule } from "../loans/loan-schedule.ts";
+import { setLoanTerms } from "../loans/loan-terms.ts";
 import type { LlmProvider, StructuredPrompt, StructuredResponse } from "../ports/llm-provider.ts";
 import { manualClock } from "../testing/fixtures.ts";
 import { memoryUnitOfWork } from "../testing/memory-uow.ts";
@@ -1482,6 +1485,7 @@ bad-date,-20.00,Row 2 Bad Date
 
       // Confirm proposal
       const confirmRes = confirmSetAsideProposal(alexCtx, { rowId: targetRow.id });
+      if (!("transactionId" in confirmRes)) throw new Error("expected a committed transaction");
       expect(confirmRes.transactionId).toBeDefined();
 
       // Transaction committed to ledger with batch id
@@ -1584,6 +1588,386 @@ bad-date,-20.00,Row 2 Bad Date
       );
       expect(ri?.resolvedAt).not.toBeNull();
       expect(ri?.resolution).toBe("all rows resolved");
+    });
+  });
+
+  // Story 14.6: a set-aside line on a home loan can propose a rate change instead of a
+  // transaction. The target is the batch's own account, offered only when it has terms.
+  describe("rate_change proposals (story 14.6)", () => {
+    function createMockProvider(data: unknown): LlmProvider {
+      return {
+        generateStructured: async <T>(
+          _prompt: StructuredPrompt<T>,
+        ): Promise<StructuredResponse<T>> => ({
+          data: data as T,
+          raw: JSON.stringify(data),
+          usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+          model: "test-model",
+        }),
+      };
+    }
+
+    /** Adds a `home_loan` owned by Alex; `withTerms` records terms and the 6% starting rate. */
+    function seedLoan(
+      s: ReturnType<typeof setup>,
+      name: string,
+      withTerms: boolean,
+    ): ReturnType<typeof setup>["sharedAccountId"] {
+      const accountId = s.newId<"Account">();
+      s.uow.state.accounts.push({
+        id: accountId,
+        name,
+        type: "home_loan",
+        currency: "AUD",
+        isPrivate: false,
+        institutionId: null,
+        openedOn: "2026-01-15",
+        closedOn: null,
+        isSavings: false,
+        lowBalanceThresholdCents: 0,
+        createdAt: now.toString(),
+        updatedAt: now.toString(),
+      });
+      s.uow.state.accountOwners.push({
+        accountId,
+        personId: s.alexPersonId,
+        shareBp: 10000,
+        createdAt: now.toString(),
+        updatedAt: now.toString(),
+      });
+      if (withTerms) {
+        setLoanTerms(s.alexCtx, {
+          accountId,
+          lender: "Demo Bank",
+          loanType: "principal_and_interest",
+          borrowedCents: 60_000_000,
+          startOn: "2026-01-15",
+          termMonths: 360,
+          repaymentCents: 200_000,
+          repaymentCadence: "fortnightly",
+        });
+        addLoanRateChange(s.alexCtx, { accountId, effectiveFrom: "2026-01-15", rate: "6" });
+      }
+      return accountId;
+    }
+
+    const RATE_CSV = ["Date,Amount,Description", "31/09/2026,-36.00,BWS NEWTOWN"].join("\n");
+
+    /** One unreadable row imported into `accountId`; Alex sees it awaiting interpretation. */
+    function importRateLine(s: ReturnType<typeof setup>, accountId: string) {
+      const importRes = importStatement(s.alexCtx, {
+        accountId,
+        format: "commbank_csv",
+        content: RATE_CSV,
+      });
+      const row = defined(listSetAsideRowsForBatch(s.alexCtx, importRes.batchId)[0], "row");
+      return { importRes, row };
+    }
+
+    it("stores a rate_change proposal with its kind on a loan with terms", async () => {
+      const s = setup();
+      const loanId = seedLoan(s, "Home loan", true);
+      const { importRes, row } = importRateLine(s, loanId);
+
+      const result = await interpretSetAsideRows(
+        {
+          ...s.alexCtx,
+          provider: createMockProvider({
+            proposals: [
+              {
+                index: 0,
+                rowId: row.id,
+                kind: "rate_change",
+                ratePercent: "5.99",
+                effectiveFrom: "2026-10-01",
+              },
+            ],
+          }),
+          providerIsLocal: true,
+        },
+        { batchId: importRes.batchId },
+      );
+
+      expect(result.interpretedCount).toBe(1);
+      expect(result.proposals[0]?.proposal.kind).toBe("rate_change");
+      const stored = defined(
+        s.uow.state.importRows.find((r) => r.id === row.id)?.proposal,
+        "stored proposal",
+      );
+      expect(JSON.parse(stored)).toEqual({
+        kind: "rate_change",
+        ratePercent: "5.99",
+        effectiveFrom: "2026-10-01",
+      });
+      expect(s.uow.state.transactions).toHaveLength(0);
+    });
+
+    it("skips a rate_change answer on a non-loan account, and on a loan without terms", async () => {
+      const s = setup();
+      const termless = seedLoan(s, "Termless loan", false);
+
+      for (const accountId of [s.sharedAccountId, termless]) {
+        const { importRes, row } = importRateLine(s, accountId);
+        const result = await interpretSetAsideRows(
+          {
+            ...s.alexCtx,
+            provider: createMockProvider({
+              proposals: [
+                {
+                  index: 0,
+                  rowId: row.id,
+                  kind: "rate_change",
+                  ratePercent: "5.99",
+                  effectiveFrom: "2026-10-01",
+                },
+              ],
+            }),
+            providerIsLocal: true,
+          },
+          { batchId: importRes.batchId },
+        );
+        expect(result.interpretedCount).toBe(0);
+        expect(s.uow.state.importRows.find((r) => r.id === row.id)?.proposal ?? null).toBeNull();
+      }
+    });
+
+    it("skips a malformed rate or day, leaving the row untouched", async () => {
+      const s = setup();
+      const loanId = seedLoan(s, "Home loan", true);
+      const { importRes, row } = importRateLine(s, loanId);
+
+      const result = await interpretSetAsideRows(
+        {
+          ...s.alexCtx,
+          provider: createMockProvider({
+            proposals: [
+              {
+                index: 0,
+                rowId: row.id,
+                kind: "rate_change",
+                ratePercent: "five",
+                effectiveFrom: "2026-10-01",
+              },
+              {
+                index: 0,
+                rowId: row.id,
+                kind: "rate_change",
+                ratePercent: "5.99",
+                effectiveFrom: "2026-02-30",
+              },
+            ],
+          }),
+          providerIsLocal: true,
+        },
+        { batchId: importRes.batchId },
+      );
+
+      expect(result.interpretedCount).toBe(0);
+      expect(s.uow.state.importRows.find((r) => r.id === row.id)?.proposal ?? null).toBeNull();
+    });
+
+    it("confirming records the rate change atomically and moves no money", async () => {
+      const s = setup();
+      const loanId = seedLoan(s, "Home loan", true);
+      const { importRes, row } = importRateLine(s, loanId);
+
+      await interpretSetAsideRows(
+        {
+          ...s.alexCtx,
+          provider: createMockProvider({
+            proposals: [
+              {
+                index: 0,
+                rowId: row.id,
+                kind: "rate_change",
+                ratePercent: "5.99",
+                effectiveFrom: "2026-10-01",
+              },
+            ],
+          }),
+          providerIsLocal: true,
+        },
+        { batchId: importRes.batchId },
+      );
+      expect(getLoanSchedule(s.alexCtx, loanId).schedule?.currentRate).toBe("6");
+      expect(getLoanSchedule(s.alexCtx, loanId).pendingRateChangeProposals).toBe(1);
+
+      const confirmRes = confirmSetAsideProposal(s.alexCtx, { rowId: row.id });
+      if ("transactionId" in confirmRes) throw new Error("expected a rate change");
+
+      // One `loan_rate_change` — the starting 6% plus the confirmed 5.99% — and its audit.
+      const changes = s.uow.state.loanRateChanges.filter((c) => c.accountId === loanId);
+      expect(changes).toHaveLength(2);
+      expect(changes[1]).toMatchObject({
+        id: confirmRes.rateChangeId,
+        effectiveFrom: "2026-10-01",
+        rate: "5.99",
+      });
+      const rateAudits = s.uow.state.audit.filter((a) => a.entity === "loan_rate_change");
+      expect(rateAudits).toHaveLength(2);
+      expect(rateAudits[1]).toMatchObject({ action: "create", accountId: loanId });
+      const rowAudits = s.uow.state.audit.filter(
+        (a) => a.entity === "import_row" && a.entityId === row.id && a.action === "update",
+      );
+      expect(rowAudits.length).toBeGreaterThan(0);
+
+      // The row is terminal; no transaction row, no batch count, no balance movement.
+      const stored = defined(
+        s.uow.state.importRows.find((r) => r.id === row.id),
+        "row",
+      );
+      expect(stored.status).toBe("committed");
+      expect(stored.reason).toBeNull();
+      expect(s.uow.state.transactions).toHaveLength(0);
+      const batch = defined(
+        s.uow.state.importBatches.find((b) => b.id === importRes.batchId),
+        "batch",
+      );
+      expect(batch.newCount).toBe(0);
+
+      // The item resolves once no rows of the batch stay open.
+      const ri = defined(
+        s.uow.state.reviewItems.find(
+          (item) => item.dedupeKey === `import.set_aside:${importRes.batchId}`,
+        ),
+        "review item",
+      );
+      expect(ri.resolvedAt).not.toBeNull();
+      expect(ri.resolution).toBe("all rows resolved");
+
+      // The schedule answers the new rate and no longer counts a pending proposal.
+      const schedule = getLoanSchedule(s.alexCtx, loanId);
+      expect(schedule.schedule?.currentRate).toBe("5.99");
+      expect(schedule.pendingRateChangeProposals).toBe(0);
+    });
+
+    it("an existing same-day change refuses with Conflict and writes nothing", async () => {
+      const s = setup();
+      const loanId = seedLoan(s, "Home loan", true);
+      addLoanRateChange(s.alexCtx, { accountId: loanId, effectiveFrom: "2026-10-01", rate: "5.5" });
+      const { importRes, row } = importRateLine(s, loanId);
+
+      await interpretSetAsideRows(
+        {
+          ...s.alexCtx,
+          provider: createMockProvider({
+            proposals: [
+              {
+                index: 0,
+                rowId: row.id,
+                kind: "rate_change",
+                ratePercent: "5.99",
+                effectiveFrom: "2026-10-01",
+              },
+            ],
+          }),
+          providerIsLocal: true,
+        },
+        { batchId: importRes.batchId },
+      );
+
+      try {
+        confirmSetAsideProposal(s.alexCtx, { rowId: row.id });
+        expect.unreachable("an existing same-day change must refuse");
+      } catch (error) {
+        expect(error).toBeInstanceOf(AppError);
+        expect((error as AppError).code).toBe("Conflict");
+      }
+
+      expect(s.uow.state.loanRateChanges.filter((c) => c.accountId === loanId)).toHaveLength(2);
+      expect(s.uow.state.importRows.find((r) => r.id === row.id)?.status).toBe("set_aside");
+      expect(s.uow.state.transactions).toHaveLength(0);
+      const ri = s.uow.state.reviewItems.find(
+        (item) => item.dedupeKey === `import.set_aside:${importRes.batchId}`,
+      );
+      expect(ri?.resolvedAt).toBeNull();
+    });
+
+    it("a day before the loan starts refuses with Validation", async () => {
+      const s = setup();
+      const loanId = seedLoan(s, "Home loan", true);
+      const { importRes, row } = importRateLine(s, loanId);
+
+      await interpretSetAsideRows(
+        {
+          ...s.alexCtx,
+          provider: createMockProvider({
+            proposals: [
+              {
+                index: 0,
+                rowId: row.id,
+                kind: "rate_change",
+                ratePercent: "5.99",
+                effectiveFrom: "2025-12-01",
+              },
+            ],
+          }),
+          providerIsLocal: true,
+        },
+        { batchId: importRes.batchId },
+      );
+
+      try {
+        confirmSetAsideProposal(s.alexCtx, { rowId: row.id });
+        expect.unreachable("a rate change before startOn must refuse");
+      } catch (error) {
+        expect((error as AppError).code).toBe("Validation");
+      }
+      expect(s.uow.state.loanRateChanges.filter((c) => c.accountId === loanId)).toHaveLength(1);
+      expect(s.uow.state.importRows.find((r) => r.id === row.id)?.status).toBe("set_aside");
+    });
+
+    it("a stored proposal whose loan lost its terms refuses with Validation", () => {
+      const s = setup();
+      const termless = seedLoan(s, "Termless loan", false);
+      const { row } = importRateLine(s, termless);
+      const index = s.uow.state.importRows.findIndex((r) => r.id === row.id);
+      const stored = defined(s.uow.state.importRows[index], "row");
+      // What a loan with terms stored before its terms went away.
+      s.uow.state.importRows[index] = {
+        ...stored,
+        proposal: JSON.stringify({
+          kind: "rate_change",
+          ratePercent: "5.99",
+          effectiveFrom: "2026-10-01",
+        }),
+      };
+
+      try {
+        confirmSetAsideProposal(s.alexCtx, { rowId: row.id });
+        expect.unreachable("a rate change without terms must refuse");
+      } catch (error) {
+        expect((error as AppError).code).toBe("Validation");
+      }
+      expect(s.uow.state.loanRateChanges).toHaveLength(0);
+      expect(s.uow.state.importRows.find((r) => r.id === row.id)?.status).toBe("set_aside");
+    });
+
+    it("a stored proposal without a kind still confirms as a transaction", async () => {
+      const s = setup();
+      const loanId = seedLoan(s, "Home loan", true);
+      const { importRes, row } = importRateLine(s, loanId);
+      const index = s.uow.state.importRows.findIndex((r) => r.id === row.id);
+      const stored = defined(s.uow.state.importRows[index], "row");
+      // Exactly the pre-story 14.6 JSON: no `kind`.
+      s.uow.state.importRows[index] = {
+        ...stored,
+        proposal: JSON.stringify({
+          postedOn: "2026-09-30",
+          amountCents: -3600,
+          description: "BWS NEWTOWN",
+        }),
+      };
+
+      const confirmRes = confirmSetAsideProposal(s.alexCtx, { rowId: row.id });
+      if (!("transactionId" in confirmRes)) throw new Error("expected a committed transaction");
+      expect(s.uow.state.transactions.find((t) => t.id === confirmRes.transactionId)).toBeDefined();
+      const batch = defined(
+        s.uow.state.importBatches.find((b) => b.id === importRes.batchId),
+        "batch",
+      );
+      expect(batch.newCount).toBe(1);
+      expect(s.uow.state.loanRateChanges.filter((c) => c.accountId === loanId)).toHaveLength(1);
     });
   });
 });

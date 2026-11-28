@@ -44,6 +44,7 @@ export default defineConfig({
             "accounts.spec.ts",
             "axe.spec.ts",
             "categorise.spec.ts",
+            "loan-rate-change-proposal.spec.ts",
             "import.spec.ts",
             "pdf-import.spec.ts",
             "forecast.spec.ts",
@@ -74,11 +75,14 @@ export default defineConfig({
         // provider), imports into its own account, and resolves its review item before axe runs.
         // categorise.spec runs here for the same reason: it needs the `llm` profile, imports into
         // its own account, and accepts its own suggestions, so the inbox is clean again after it.
+        // loan-rate-change-proposal.spec too: it needs the `llm` profile, adds its own loan
+        // account with an unreadable line, and confirms its proposal away before axe runs.
         {
           name: "accounts",
           testMatch: [
             "accounts.spec.ts",
             "categorise.spec.ts",
+            "loan-rate-change-proposal.spec.ts",
             "import.spec.ts",
             "pdf-import.spec.ts",
           ],

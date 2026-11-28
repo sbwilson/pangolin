@@ -8,6 +8,7 @@
 // A loan whose terms or starting rate are not recorded yet is offered the chance to add
 // them — the server answers 200 with no schedule, so this is a message, never an error.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { lazy, type ReactNode, Suspense, useMemo, useState } from "react";
 import {
   type AccountView,
@@ -42,6 +43,28 @@ export const LOAN_TYPE_LABEL: Readonly<Record<string, string>> = {
   line_of_credit: "Line of credit",
   other: "Loan",
 };
+
+/**
+ * Story 14.6: while a rate-change proposal for this loan waits in Needs review, the section
+ * says so under its header and links there. Ordinary set-aside rows never raise this line.
+ */
+function PendingRateChangeLine({ count }: { readonly count: number }) {
+  if (count === 0) return null;
+  return (
+    <div className="mt-3 flex items-center gap-2.5 rounded-lg bg-warning-bg p-2.5 text-xs text-warning">
+      <span className="flex size-4 shrink-0 items-center justify-center rounded-full border border-warning text-[10px] font-bold">
+        !
+      </span>
+      <span className="font-medium">
+        {count === 1 ? "A rate change" : `${count} rate changes`} from AI{" "}
+        {count === 1 ? "waits" : "wait"} in Needs review.
+      </span>
+      <Link to="/review" className="ml-auto font-semibold underline hover:opacity-80">
+        Open in Needs review
+      </Link>
+    </div>
+  );
+}
 
 const MONTHS = [
   "Jan",
@@ -135,6 +158,10 @@ export function LoanSection({
   // A terms-free loan (200, no schedule) and a schedule the projection refuses both offer
   // the terms message rather than figures.
   const facts = schedule.isError ? null : schedule.data.schedule;
+  // Story 14.6: open rate-change proposals ride both branches below.
+  const pendingRateChangeProposals = schedule.isError
+    ? 0
+    : schedule.data.pendingRateChangeProposals;
   if (facts === null) {
     return (
       <section
@@ -144,6 +171,7 @@ export function LoanSection({
         <h3 id="loan-terms" className="m-0">
           Loan schedule
         </h3>
+        <PendingRateChangeLine count={pendingRateChangeProposals} />
         <p className="m-0 mt-1 text-sm text-muted-foreground">
           Add the loan’s rate and term to see the schedule
         </p>
@@ -161,6 +189,7 @@ export function LoanSection({
       <h3 id="loan-schedule" className="m-0">
         Loan schedule
       </h3>
+      <PendingRateChangeLine count={pendingRateChangeProposals} />
       <p className="m-0 mt-2 text-sm">
         <b>{terms.lender}</b>
         {` · ${LOAN_TYPE_LABEL[terms.loanType] ?? "Loan"}`}

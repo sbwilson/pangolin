@@ -496,6 +496,7 @@ export {
 export {
   type BuildRowInterpretRequestInput,
   buildRowInterpretRequest,
+  PROPOSAL_KINDS,
   ROW_INTERPRET_PROMPT_VERSION,
   type RowInterpretOutput,
   type RowInterpretProposal,
@@ -505,6 +506,7 @@ export {
 } from "./imports/row-interpret-request.ts";
 export {
   type ConfirmSetAsideProposalInput,
+  type ConfirmSetAsideProposalResult,
   confirmSetAsideProposal,
   confirmSetAsideProposalInput,
   type DiscardSetAsideRowInput,

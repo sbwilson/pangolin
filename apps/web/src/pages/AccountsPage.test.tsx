@@ -36,6 +36,7 @@ beforeEach(() => {
   vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
     accountId: "a4",
     accountName: "Mortgage",
+    pendingRateChangeProposals: 0,
     schedule: null,
   });
 });
@@ -461,6 +462,7 @@ describe("AccountsPage", () => {
         ? {
             accountId: id,
             accountName: "Fortnightly home loan",
+            pendingRateChangeProposals: 0,
             schedule: {
               terms: {
                 accountId: id,
@@ -499,7 +501,12 @@ describe("AccountsPage", () => {
               },
             },
           }
-        : { accountId: id, accountName: "Joint home loan", schedule: null },
+        : {
+            accountId: id,
+            accountName: "Joint home loan",
+            pendingRateChangeProposals: 0,
+            schedule: null,
+          },
     );
     renderPage();
     const seeded = (await screen.findByRole("link", { name: "Fortnightly home loan" })).closest(

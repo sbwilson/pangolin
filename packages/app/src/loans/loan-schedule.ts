@@ -13,6 +13,7 @@ import { Decimal, type Id } from "@pangolin/shared";
 import { type PlainDate, parseDate, Temporal } from "@pangolin/shared/temporal";
 import type { UseCaseContext } from "../context.ts";
 import { AppError } from "../errors.ts";
+import { rowInterpretProposalSchema } from "../imports/row-interpret-request.ts";
 import type {
   LoanInterestEntryRow,
   LoanInterestSource,
@@ -114,6 +115,12 @@ export interface LoanSchedule {
   readonly accountId: Id<"Account">;
   readonly accountName: string;
   readonly schedule: LoanProjection | null;
+  /**
+   * Story 14.6: open `rate_change` proposals for this loan waiting in Needs review. Loan
+   * detail shows a line to `/review` while this is above zero; ordinary set-aside rows never
+   * count here.
+   */
+  readonly pendingRateChangeProposals: number;
 }
 
 /** The number of repayments a cadence makes in a year. */
@@ -268,6 +275,28 @@ function actualMonthEnds(
   return points;
 }
 
+/**
+ * Story 14.6: how many of the account's open set-aside rows carry a parseable `rate_change`
+ * proposal. Unreadable JSON simply does not count.
+ */
+function countPendingRateChangeProposals(
+  ctx: UseCaseContext,
+  repos: ReadRepos,
+  accountId: string,
+): number {
+  let count = 0;
+  for (const row of repos.importRows.listPendingProposalsForAccount(ctx.viewer, accountId)) {
+    if (!row.proposal) continue;
+    try {
+      const parsed = rowInterpretProposalSchema.safeParse(JSON.parse(row.proposal));
+      if (parsed.success && parsed.data.kind === "rate_change") count += 1;
+    } catch {
+      // A proposal that is not JSON counts as nothing.
+    }
+  }
+  return count;
+}
+
 /** `loans.getLoanSchedule`: a visible loan's terms amortised, or a terms-absent result. */
 export function getLoanSchedule(ctx: UseCaseContext, accountId: string): LoanSchedule {
   return ctx.uow.read((repos) => buildSchedule(ctx, repos, accountId, ctx.clock.today()));
@@ -286,10 +315,17 @@ export function buildSchedule(
   }
   const terms = repos.loans.findTerms(account.id);
   const rateRows = repos.loans.listRateChanges(account.id);
+  // Story 14.6: rate-change proposals for this loan still waiting in Needs review.
+  const pendingRateChangeProposals = countPendingRateChangeProposals(ctx, repos, account.id);
   // A loan whose terms — or the first rate row — are not recorded yet is offered the chance
   // to add them, not figures, and not an error.
   if (terms === undefined || rateRows.length === 0) {
-    return { accountId: account.id, accountName: account.name, schedule: null };
+    return {
+      accountId: account.id,
+      accountName: account.name,
+      schedule: null,
+      pendingRateChangeProposals,
+    };
   }
   // The starting rate is the earliest row; the domain takes the series as-is and uses
   // `annualRatePercent` as the value before the first change, which never happens when the
@@ -551,6 +587,7 @@ export function buildSchedule(
   return {
     accountId: account.id,
     accountName: account.name,
+    pendingRateChangeProposals,
     schedule: {
       terms,
       rateChanges: rateRows.map((row) => ({ effectiveFrom: row.effectiveFrom, rate: row.rate })),

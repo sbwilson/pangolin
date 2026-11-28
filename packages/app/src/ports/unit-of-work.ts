@@ -2101,6 +2101,12 @@ export interface ImportRowRepo {
   find(viewer: Viewer, id: string): ImportRowRow | undefined;
   updateStatus(id: string, status: ImportRowStatus, at: string, reason?: string | null): boolean;
   updateProposal(id: string, proposal: string | null, at: string): boolean;
+  /**
+   * The account's batches' rows that still sit `set_aside` with a stored proposal, oldest
+   * first (story 14.6: Loan detail counts the open rate-change proposals among these). The
+   * viewer must see the account, as in `find`.
+   */
+  listPendingProposalsForAccount(viewer: Viewer, accountId: string): ImportRowRow[];
 }
 
 export const IMPORT_HANDOFF_STATUSES = ["pending", "imported", "dismissed"] as const;
@@ -2337,7 +2343,10 @@ export interface ReadRepos {
     | "latestImportFor"
     | "listCommittedForAccount"
   >;
-  readonly importRows: Pick<ImportRowRepo, "listForBatch" | "find">;
+  readonly importRows: Pick<
+    ImportRowRepo,
+    "listForBatch" | "find" | "listPendingProposalsForAccount"
+  >;
   readonly importHandoffs: Pick<ImportHandoffRepo, "findForRecipient" | "listForSender">;
   readonly attachments: Pick<AttachmentRepo, "find">;
   readonly llmProviders: Pick<

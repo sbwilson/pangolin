@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -120,6 +126,7 @@ describe("LoanSection", () => {
     vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
       accountId: "loan-1",
       accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
       schedule: seededFacts,
     });
     renderSection();
@@ -153,6 +160,7 @@ describe("LoanSection", () => {
     vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
       accountId: "loan-1",
       accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
       schedule: null,
     });
     renderSection();
@@ -199,6 +207,7 @@ describe("LoanSection", () => {
     vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
       accountId: "loan-1",
       accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
       schedule: seededFacts,
     });
     renderSection();
@@ -219,6 +228,7 @@ describe("LoanSection", () => {
     vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
       accountId: "loan-1",
       accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
       schedule: seededFacts,
     });
     vi.mocked(api.addLoanInterestEntry).mockResolvedValue(quarterEntry);
@@ -246,6 +256,7 @@ describe("LoanSection", () => {
     vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
       accountId: "loan-1",
       accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
       schedule: {
         ...seededFacts,
         interestPaidCents: 1_750_000,
@@ -275,6 +286,7 @@ describe("LoanSection", () => {
     vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
       accountId: "loan-1",
       accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
       schedule: seededFacts,
     });
     vi.mocked(api.addLoanInterestEntry).mockRejectedValue(
@@ -300,6 +312,7 @@ describe("LoanSection", () => {
     vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
       accountId: "loan-1",
       accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
       schedule: seededFacts,
     });
     renderSection();
@@ -318,6 +331,7 @@ describe("LoanSection", () => {
     vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
       accountId: "loan-1",
       accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
       schedule: seededFacts,
     });
     renderSection();
@@ -338,6 +352,7 @@ describe("LoanSection", () => {
     vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
       accountId: "loan-1",
       accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
       schedule: seededFacts,
     });
     renderSection();
@@ -358,6 +373,7 @@ describe("LoanSection", () => {
     vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
       accountId: "loan-1",
       accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
       schedule: {
         ...seededFacts,
         terms: { ...seededFacts.terms, yearlyExtraCapCents: null },
@@ -387,6 +403,7 @@ describe("LoanSection", () => {
       .mockResolvedValueOnce({
         accountId: "loan-1",
         accountName: "Fortnightly home loan",
+        pendingRateChangeProposals: 0,
         schedule: {
           ...seededFacts,
           interestPaidCents: 900_000,
@@ -396,6 +413,7 @@ describe("LoanSection", () => {
       .mockResolvedValueOnce({
         accountId: "loan-1",
         accountName: "Fortnightly home loan",
+        pendingRateChangeProposals: 0,
         schedule: seededFacts,
       });
     vi.mocked(api.deleteLoanInterestEntry).mockResolvedValue(undefined);
@@ -451,6 +469,7 @@ describe("LoanSection", () => {
     vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
       accountId: "loan-1",
       accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
       schedule: seededFacts,
     });
     vi.mocked(api.fetchLoanWhatIf).mockResolvedValue(extrasAnswer);
@@ -481,6 +500,7 @@ describe("LoanSection", () => {
     vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
       accountId: "loan-1",
       accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
       schedule: seededFacts,
     });
     vi.mocked(api.fetchLoanWhatIf).mockResolvedValue(extrasAnswer);
@@ -503,6 +523,7 @@ describe("LoanSection", () => {
     vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
       accountId: "loan-1",
       accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
       schedule: seededFacts,
     });
     vi.mocked(api.fetchLoanWhatIf).mockRejectedValue(
@@ -520,6 +541,7 @@ describe("LoanSection", () => {
     vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
       accountId: "loan-1",
       accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
       schedule: seededFacts,
     });
     renderSection();
@@ -530,6 +552,7 @@ describe("LoanSection", () => {
     vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
       accountId: "loan-1",
       accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
       schedule: {
         ...seededFacts,
         terms: { ...seededFacts.terms, offsetAccountId: "offset-1" },
@@ -558,5 +581,63 @@ describe("LoanSection", () => {
       expect(api.fetchLoanWhatIf).toHaveBeenCalledWith("loan-1", { offsetCents: 0 }),
     );
     expect(await within(offsetCard).findByText("$99,447")).toBeTruthy();
+  });
+});
+
+// Story 14.6: while a rate-change proposal for the loan waits in Needs review, the section
+// says so under its header and links there — on a loan with terms and one without.
+describe("LoanSection pending rate-change line", () => {
+  function renderWithRouter() {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const router = createRouter({
+      routeTree: createRootRoute({
+        component: () => (
+          <QueryClientProvider client={client}>
+            <LoanSection account={account} me={me} today="2026-07-15" />
+          </QueryClientProvider>
+        ),
+      }),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      isServer: false,
+      origin: "http://localhost",
+    });
+    return render(<RouterProvider router={router} />);
+  }
+
+  it("shows the line linking to Needs review while a proposal is open", async () => {
+    vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
+      accountId: "loan-1",
+      accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 1,
+      schedule: seededFacts,
+    });
+    renderWithRouter();
+    const line = await screen.findByText("A rate change from AI waits in Needs review.");
+    const link = within(line.parentElement as HTMLElement).getByRole("link", {
+      name: "Open in Needs review",
+    });
+    expect(link.getAttribute("href")).toBe("/review");
+  });
+
+  it("is absent at zero and rides the terms-free answer at two", async () => {
+    vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
+      accountId: "loan-1",
+      accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
+      schedule: seededFacts,
+    });
+    const first = renderWithRouter();
+    await screen.findByText("Harbour Bank");
+    expect(screen.queryByText(/in Needs review\./)).toBeNull();
+    first.unmount();
+
+    vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
+      accountId: "loan-1",
+      accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 2,
+      schedule: null,
+    });
+    renderWithRouter();
+    expect(await screen.findByText("2 rate changes from AI wait in Needs review.")).toBeTruthy();
   });
 });

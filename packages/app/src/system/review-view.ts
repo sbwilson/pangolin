@@ -63,14 +63,27 @@ export interface ReviewTransaction {
   readonly payeeName: string | null;
 }
 
-/** Proposed transaction fix for a set-aside row (AD-6). */
-export interface ReviewSetAsideRowProposal {
-  readonly postedOn: string;
-  readonly amountCents: number;
-  readonly description: string;
-  readonly confidence?: number | null | undefined;
-  readonly explanation?: string | null | undefined;
-}
+/**
+ * Proposed fix for a set-aside row (AD-6): a ledger transaction, or — since story 14.6 — a
+ * change of the batch's own home loan's rate. A stored proposal without a `kind` is a
+ * transaction; the card always sees one.
+ */
+export type ReviewSetAsideRowProposal =
+  | {
+      readonly kind: "transaction";
+      readonly postedOn: string;
+      readonly amountCents: number;
+      readonly description: string;
+      readonly confidence?: number | null | undefined;
+      readonly explanation?: string | null | undefined;
+    }
+  | {
+      readonly kind: "rate_change";
+      readonly ratePercent: string;
+      readonly effectiveFrom: string;
+      readonly confidence?: number | null | undefined;
+      readonly explanation?: string | null | undefined;
+    };
 
 /** One set-aside row of an import batch. */
 export interface ReviewSetAsideRow {
@@ -581,13 +594,33 @@ function setAsideRows(ctx: UseCaseContext, batchId: string): ReviewSetAsideRow[]
         try {
           const parsed = JSON.parse(r.proposal);
           const validated = rowInterpretProposalSchema.safeParse(parsed);
-          if (validated.success) {
+          const d = validated.success ? validated.data : undefined;
+          if (
+            d?.kind === "rate_change" &&
+            d.ratePercent !== undefined &&
+            d.effectiveFrom !== undefined
+          ) {
             proposal = {
-              postedOn: validated.data.postedOn,
-              amountCents: validated.data.amountCents,
-              description: validated.data.description,
-              confidence: validated.data.confidence ?? null,
-              explanation: validated.data.explanation ?? null,
+              kind: "rate_change",
+              ratePercent: d.ratePercent,
+              effectiveFrom: d.effectiveFrom,
+              confidence: d.confidence ?? null,
+              explanation: d.explanation ?? null,
+            };
+          } else if (
+            d !== undefined &&
+            d.kind !== "rate_change" &&
+            d.postedOn !== undefined &&
+            d.amountCents !== undefined &&
+            d.description !== undefined
+          ) {
+            proposal = {
+              kind: "transaction",
+              postedOn: d.postedOn,
+              amountCents: d.amountCents,
+              description: d.description,
+              confidence: d.confidence ?? null,
+              explanation: d.explanation ?? null,
             };
           }
         } catch {

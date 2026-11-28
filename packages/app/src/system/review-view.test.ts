@@ -604,6 +604,43 @@ describe("review actions", () => {
     expect(listReviewCards(w.B).some((c) => c.kind === "import.set_aside")).toBe(false);
   });
 
+  it("exposes a stored rate_change proposal on the card", () => {
+    const w = setup();
+    importStatement(w.B, {
+      accountId: w.joint,
+      format: "commbank_csv",
+      content: `${CSV}`,
+    });
+    const card = defined(
+      listReviewCards(w.B).find((c) => c.kind === "import.set_aside"),
+      "set-aside review card",
+    );
+    const rowsBefore = card.detail.type === "batch" ? card.detail.rows : [];
+    const row = defined(rowsBefore[0], "set-aside row");
+
+    // The JSON `interpretSetAsideRows` stores for a loan batch (story 14.6).
+    const index = w.uow.state.importRows.findIndex((r) => r.id === row.id);
+    const stored = defined(w.uow.state.importRows[index], "stored row");
+    w.uow.state.importRows[index] = {
+      ...stored,
+      proposal: JSON.stringify({
+        kind: "rate_change",
+        ratePercent: "5.99",
+        effectiveFrom: "2026-11-01",
+      }),
+    };
+
+    const cardAfter = listReviewCards(w.B).find((c) => c.kind === "import.set_aside");
+    const rowsAfter = cardAfter?.detail.type === "batch" ? cardAfter.detail.rows : [];
+    expect(rowsAfter[0]?.proposal).toEqual({
+      kind: "rate_change",
+      ratePercent: "5.99",
+      effectiveFrom: "2026-11-01",
+      confidence: null,
+      explanation: null,
+    });
+  });
+
   it("exposes proposals on set-aside rows and confirms proposal via review action", async () => {
     const w = setup();
     importStatement(w.B, {
@@ -652,6 +689,7 @@ describe("review actions", () => {
     const rowsAfter = cardAfter?.detail.type === "batch" ? cardAfter.detail.rows : [];
     expect(rowsAfter).toHaveLength(1);
     expect(rowsAfter[0]?.proposal).toEqual({
+      kind: "transaction",
       postedOn: "2026-09-02",
       amountCents: -1200,
       description: "BOOKSTORE PROPOSED",
@@ -664,6 +702,7 @@ describe("review actions", () => {
       id: card.id,
       rowId: defined(rowsAfter[0], "set-aside row").id,
     });
+    if (!("transactionId" in fixResult)) throw new Error("expected a committed transaction");
     expect(fixResult.transactionId).toBeDefined();
 
     // Card should now be gone because all rows in batch reached terminal status

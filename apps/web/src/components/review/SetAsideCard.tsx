@@ -1,3 +1,4 @@
+import { Temporal } from "@pangolin/shared/temporal";
 import { useState } from "react";
 import {
   type ReviewCard,
@@ -12,6 +13,15 @@ import { INPUT_CLASS_RING_DISABLED } from "../ui/input-class.ts";
 import { ReviewCardFrame, useReviewAction } from "./ReviewCardFrame.tsx";
 
 type BatchDetail = Extract<ReviewDetail, { type: "batch" }>;
+
+/** "2026-11-01" reads "1 Nov 2026", the shape the rate-change card copy uses (story 14.6). */
+function formatEffectiveDay(isoDay: string): string {
+  return Temporal.PlainDate.from(isoDay).toLocaleString("en-AU", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
 
 function SetAsideRow({
   card,
@@ -29,6 +39,7 @@ function SetAsideRow({
   const [description, setDescription] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const id = `${card.id}-${row.id}`;
+  const proposal = row.proposal;
 
   const save = () => {
     const cents = parseCents(amount);
@@ -52,17 +63,27 @@ function SetAsideRow({
         Row {row.rowNumber}: <code className="break-all">{row.rawLine}</code>
         {row.reason === null ? null : <> · {row.reason}</>}
       </p>
-      {row.proposal && (
+      {proposal !== null && (
         <div className="mt-2 rounded-md border border-primary/20 bg-primary/5 p-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <span className="font-semibold text-primary">AI proposal:</span>{" "}
-              <span>{row.proposal.postedOn}</span> ·{" "}
-              <span>{formatCents(row.proposal.amountCents)}</span> ·{" "}
-              <span className="font-medium">{row.proposal.description}</span>
-              {row.proposal.confidence != null && (
+              {proposal.kind === "rate_change" ? (
+                // Story 14.6: what the model proposed and nothing else (Q3-A).
+                <span>
+                  rate change to {proposal.ratePercent}% from{" "}
+                  {formatEffectiveDay(proposal.effectiveFrom)}
+                </span>
+              ) : (
+                <>
+                  <span>{proposal.postedOn}</span> ·{" "}
+                  <span>{formatCents(proposal.amountCents)}</span> ·{" "}
+                  <span className="font-medium">{proposal.description}</span>
+                </>
+              )}
+              {proposal.confidence != null && (
                 <span className="ml-1 text-muted-foreground">
-                  ({Math.round(row.proposal.confidence * 100)}% sure)
+                  ({Math.round(proposal.confidence * 100)}% sure)
                 </span>
               )}
             </div>
@@ -77,25 +98,25 @@ function SetAsideRow({
               >
                 Confirm
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => {
-                  if (row.proposal) {
-                    setPostedOn(row.proposal.postedOn);
-                    setAmount((row.proposal.amountCents / 100).toFixed(2));
-                    setDescription(row.proposal.description);
-                  }
-                }}
-              >
-                Edit
-              </Button>
+              {proposal.kind === "transaction" && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    setPostedOn(proposal.postedOn);
+                    setAmount((proposal.amountCents / 100).toFixed(2));
+                    setDescription(proposal.description);
+                  }}
+                >
+                  Edit
+                </Button>
+              )}
             </div>
           </div>
-          {row.proposal.explanation && (
-            <p className="m-0 mt-1 text-muted-foreground">{row.proposal.explanation}</p>
+          {proposal.explanation && (
+            <p className="m-0 mt-1 text-muted-foreground">{proposal.explanation}</p>
           )}
         </div>
       )}

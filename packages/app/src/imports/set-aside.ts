@@ -19,6 +19,7 @@ import { requireOpenOn } from "../ledger/closed-lock.ts";
 import { descriptionField, postedOnField } from "../ledger/fields.ts";
 import { transactionEntityRef } from "../ledger/needs-review.ts";
 import { privateOwner } from "../ledger/split-targets.ts";
+import { addLoanRateChange } from "../loans/loan-rate-change.ts";
 import type { LlmProvider, StructuredResponse } from "../ports/llm-provider.ts";
 import { providerSetting } from "../ports/llm-provider.ts";
 import type {
@@ -26,9 +27,10 @@ import type {
   LlmProviderRow,
   SplitRow,
   TransactionRow,
+  TxRepos,
 } from "../ports/unit-of-work.ts";
 import { defineReviewKind, raiseReviewItem, resolveReviewItem } from "../system/review-items.ts";
-import { write } from "../write.ts";
+import { type Audit, write } from "../write.ts";
 import {
   hasProbableDuplicate,
   matchTransfersForBatch,
@@ -309,19 +311,35 @@ export function fixSetAsideRow(
     });
 
     // Check if all set_aside rows in the batch have reached terminal status
-    const batchRows = tx.importRows.listForBatch(ctx.viewer, batch.id);
-    const remainingSetAside = batchRows.filter((r) => r.id !== row.id && r.status === "set_aside");
-    if (remainingSetAside.length === 0) {
-      resolveReviewItem(tx, audit, ctx, {
-        dedupeKey: setAsideDedupeKey(batch.id),
-        resolution: "all rows resolved",
-      });
-    }
+    resolveSetAsideItemIfClear(tx, audit, ctx, batch.id, row.id);
 
     syncClosingBalance(tx, audit, ctx, account.id);
 
     return { transactionId: txnId };
   });
+}
+
+/**
+ * Resolves the batch's `import.set_aside` item once no other row of the batch is still
+ * `set_aside`. Shared by `fixSetAsideRow` and the rate-change confirm (story 14.6).
+ */
+function resolveSetAsideItemIfClear(
+  tx: TxRepos,
+  audit: Audit,
+  ctx: UseCaseContext,
+  batchId: string,
+  committedRowId: string,
+): void {
+  const batchRows = tx.importRows.listForBatch(ctx.viewer, batchId);
+  const remainingSetAside = batchRows.filter(
+    (r) => r.id !== committedRowId && r.status === "set_aside",
+  );
+  if (remainingSetAside.length === 0) {
+    resolveReviewItem(tx, audit, ctx, {
+      dedupeKey: setAsideDedupeKey(batchId),
+      resolution: "all rows resolved",
+    });
+  }
 }
 
 export const discardSetAsideRowInput = z
@@ -453,7 +471,7 @@ export async function interpretSetAsideRows(
   const parsed = parseInput(interpretSetAsideRowsInput, input);
 
   // 1. Read batch, account, and candidate set-aside rows
-  const { account, rows, providerRow } = ctx.uow.read((repos) => {
+  const { account, rows, providerRow, loanTarget } = ctx.uow.read((repos) => {
     const b = repos.importBatches.find(ctx.viewer, parsed.batchId);
     if (b === undefined) {
       throw new AppError("NotFound", "Import batch not found");
@@ -470,7 +488,10 @@ export async function interpretSetAsideRows(
       r = r.filter((row) => allowed.has(row.id));
     }
     const p = repos.llmProviders.findForPurpose("row_interpret");
-    return { batch: b, account: a, rows: r, providerRow: p };
+    // Story 14.6: a rate change may only be offered when the batch's own account is a
+    // `home_loan` with terms. Only that fact reaches the prompt — never the loan's name (AD-6).
+    const loan = a.type === "home_loan" && repos.loans.findTerms(a.id) !== undefined;
+    return { batch: b, account: a, rows: r, providerRow: p, loanTarget: loan };
   });
 
   if (rows.length === 0) {
@@ -544,6 +565,7 @@ export async function interpretSetAsideRows(
     isLocal,
     cloudRows,
     model,
+    loanTarget,
   });
 
   // 5. Outbound async LLM call (outside write transaction per AD-2)
@@ -584,16 +606,30 @@ export async function interpretSetAsideRows(
       const parsedProp = rowInterpretProposalSchema.safeParse(proposal);
       if (!parsedProp.success) continue;
 
+      // A rate-change proposal belongs to a loan: on any other account it is never stored.
+      const propData = parsedProp.data;
+      if (propData.kind === "rate_change" && !loanTarget) continue;
+
       seenRowIds.add(targetRow.id);
 
-      const propData = parsedProp.data;
-      const proposalJson = JSON.stringify({
-        postedOn: propData.postedOn,
-        amountCents: propData.amountCents,
-        description: propData.description,
-        ...(propData.confidence !== undefined ? { confidence: propData.confidence } : {}),
-        ...(propData.explanation !== undefined ? { explanation: propData.explanation } : {}),
-      });
+      const proposalJson = JSON.stringify(
+        propData.kind === "rate_change"
+          ? {
+              kind: "rate_change",
+              ratePercent: propData.ratePercent,
+              effectiveFrom: propData.effectiveFrom,
+              ...(propData.confidence !== undefined ? { confidence: propData.confidence } : {}),
+              ...(propData.explanation !== undefined ? { explanation: propData.explanation } : {}),
+            }
+          : {
+              kind: "transaction",
+              postedOn: propData.postedOn,
+              amountCents: propData.amountCents,
+              description: propData.description,
+              ...(propData.confidence !== undefined ? { confidence: propData.confidence } : {}),
+              ...(propData.explanation !== undefined ? { explanation: propData.explanation } : {}),
+            },
+      );
 
       tx.importRows.updateProposal(current.id, proposalJson, at);
       audit({
@@ -634,24 +670,38 @@ export const confirmSetAsideProposalInput = z
 
 export type ConfirmSetAsideProposalInput = z.input<typeof confirmSetAsideProposalInput>;
 
+/** Confirming either commits a transaction or records the loan's rate change (story 14.6). */
+export type ConfirmSetAsideProposalResult =
+  | FixSetAsideRowResult
+  | { readonly rateChangeId: Id<"LoanRateChange"> };
+
 /**
- * Confirms an AI proposal on a set-aside row and commits it to the ledger
- * via `fixSetAsideRow`.
+ * Confirms an AI proposal on a set-aside row and applies it: a `rate_change` proposal calls
+ * `addLoanRateChange` on the batch's own account, and anything else — including a stored
+ * proposal without a `kind` — commits a transaction via `fixSetAsideRow`. The stored proposal
+ * is re-validated before anything is written.
  */
 export function confirmSetAsideProposal(
   ctx: UseCaseContext,
   input: ConfirmSetAsideProposalInput,
-): FixSetAsideRowResult {
+): ConfirmSetAsideProposalResult {
   const parsed = parseInput(confirmSetAsideProposalInput, input);
   const rowId = parsed.rowId ?? parsed.id;
   if (!rowId) {
     throw new AppError("Validation", "rowId is required");
   }
 
-  const row = ctx.uow.read((repos) => repos.importRows.find(ctx.viewer, rowId));
-  if (row === undefined) {
-    throw new AppError("NotFound", "Import row not found");
-  }
+  const { row, batch } = ctx.uow.read((repos) => {
+    const r = repos.importRows.find(ctx.viewer, rowId);
+    if (r === undefined) {
+      throw new AppError("NotFound", "Import row not found");
+    }
+    const b = repos.importBatches.find(ctx.viewer, r.batchId);
+    if (b === undefined) {
+      throw new AppError("NotFound", "Import batch not found");
+    }
+    return { row: r, batch: b };
+  });
   if (row.status !== "set_aside") {
     throw new AppError(
       "Validation",
@@ -669,6 +719,58 @@ export function confirmSetAsideProposal(
     throw new AppError("Validation", "Row has invalid proposal");
   }
 
+  if (proposal.kind === "rate_change") {
+    const { ratePercent, effectiveFrom } = proposal;
+    if (ratePercent === undefined || effectiveFrom === undefined) {
+      throw new AppError("Validation", "Row has invalid proposal");
+    }
+    // One atomic unit (story 14.6): the rate change, the row's terminal update and the item
+    // resolution (`add-loan.ts:67` precedent). `addLoanRateChange`'s own guards refuse a
+    // non-loan, missing terms, a day before `startOn` or an existing same-day change — and a
+    // refusal here rolls back every write below with it.
+    const accountId = batch.accountId;
+    return ctx.uow.transaction(() => {
+      const rateChange = addLoanRateChange(ctx, { accountId, effectiveFrom, rate: ratePercent });
+      write(ctx, (tx, audit) => {
+        const at = formatInstant(ctx.clock.now());
+        const current = tx.importRows.find(ctx.viewer, row.id);
+        if (current === undefined) {
+          throw new AppError("NotFound", "Import row not found");
+        }
+        if (current.status !== "set_aside") {
+          throw new AppError(
+            "Validation",
+            `Cannot confirm proposal for row with status "${current.status}" (expected "set_aside")`,
+          );
+        }
+        tx.importRows.updateStatus(current.id, "committed", at, null);
+        audit({
+          entity: "import_row",
+          entityId: current.id,
+          accountId,
+          action: "update",
+          before: current,
+          after: {
+            ...current,
+            status: "committed",
+            reason: null,
+            updatedAt: at,
+          },
+        });
+        // A rate change moves no money: no transaction row, no batch counts, no balance sync.
+        resolveSetAsideItemIfClear(tx, audit, ctx, current.batchId, current.id);
+      });
+      return { rateChangeId: rateChange.id };
+    });
+  }
+
+  if (
+    proposal.postedOn === undefined ||
+    proposal.amountCents === undefined ||
+    proposal.description === undefined
+  ) {
+    throw new AppError("Validation", "Row has invalid proposal");
+  }
   return fixSetAsideRow(ctx, {
     rowId: row.id,
     postedOn: proposal.postedOn,

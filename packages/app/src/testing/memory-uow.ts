@@ -604,6 +604,26 @@ function importRowRepo(working: MemoryState, check: () => void): ImportRowRepo {
       if (account === undefined || !accountVisible(working, viewer, account)) return undefined;
       return row;
     },
+    listPendingProposalsForAccount: (viewer, accountId) => {
+      requireViewer(viewer);
+      check();
+      const account = working.accounts.find((a) => a.id === accountId);
+      if (account === undefined || !accountVisible(working, viewer, account)) return [];
+      const accountBatchIds = new Set(
+        working.importBatches
+          .filter((b) => b.accountId === accountId && b.undoneAt === null)
+          .map((b) => b.id),
+      );
+      return working.importRows
+        .filter((r) => r.status === "set_aside" && !!r.proposal && accountBatchIds.has(r.batchId))
+        .sort((a, b) =>
+          a.createdAt === b.createdAt
+            ? a.rowNumber - b.rowNumber
+            : a.createdAt < b.createdAt
+              ? -1
+              : 1,
+        );
+    },
     updateStatus: (id, status, at, reason) => {
       check();
       const index = working.importRows.findIndex((r) => r.id === id);
@@ -4529,6 +4549,8 @@ export function memoryUnitOfWork(
         importRows: {
           listForBatch: importRowRepo(uow.state, check).listForBatch,
           find: importRowRepo(uow.state, check).find,
+          listPendingProposalsForAccount: importRowRepo(uow.state, check)
+            .listPendingProposalsForAccount,
         },
         importHandoffs: {
           findForRecipient: importHandoffRepo(uow.state, check).findForRecipient,

@@ -554,4 +554,132 @@ describe("SQLite Import Repositories & Dedupe", () => {
       expect(near.map((r) => r.id)).not.toContain(priv);
     });
   });
+
+  // Story 14.6: Loan detail counts the open rate-change proposals through this read.
+  describe("importRows.listPendingProposalsForAccount", () => {
+    const at = "2026-10-20T12:00:00.000Z";
+    const proposalJson = JSON.stringify({
+      kind: "rate_change",
+      ratePercent: "5.99",
+      effectiveFrom: "2026-11-01",
+    });
+
+    function seedBatchOn(accountId: Id<"Account">, batchId: string): void {
+      uow.transaction((tx) => {
+        tx.importBatches.insert({
+          id: batchId as never,
+          accountId,
+          source: "commbank_csv",
+          fileSha256: "c".repeat(64),
+          rowCount: 4,
+          newCount: 0,
+          dupCount: 0,
+          status: "committed",
+          importedByPersonId: alexPersonId,
+          undoneAt: null,
+          reconcileStatus: null,
+          reconcileGapCents: null,
+          openingBalanceCents: null,
+          closingBalanceCents: null,
+          firstPostedOn: null,
+          lastPostedOn: null,
+          attachmentId: null,
+          statementMeta: null,
+          createdAt: at,
+          updatedAt: at,
+        });
+        tx.importRows.insertMany([
+          {
+            id: `${batchId}-open` as never,
+            batchId: batchId as never,
+            rowNumber: 1,
+            rawLine: "VARIABLE RATE CHANGE 5.99% EFF 01/11",
+            status: "set_aside",
+            reason: "Unreadable row",
+            proposal: proposalJson,
+            pdfPage: null,
+            createdAt: at,
+            updatedAt: at,
+          },
+          {
+            id: `${batchId}-no-proposal` as never,
+            batchId: batchId as never,
+            rowNumber: 2,
+            rawLine: "STILL UNREADABLE",
+            status: "set_aside",
+            reason: "Unreadable row",
+            proposal: null,
+            pdfPage: null,
+            createdAt: at,
+            updatedAt: at,
+          },
+          {
+            id: `${batchId}-committed` as never,
+            batchId: batchId as never,
+            rowNumber: 3,
+            rawLine: "Was proposed, is committed",
+            status: "committed",
+            reason: null,
+            proposal: proposalJson,
+            pdfPage: null,
+            createdAt: at,
+            updatedAt: at,
+          },
+          {
+            id: `${batchId}-discarded` as never,
+            batchId: batchId as never,
+            rowNumber: 4,
+            rawLine: "Was proposed, is discarded",
+            status: "discarded",
+            reason: "Gone",
+            proposal: proposalJson,
+            pdfPage: null,
+            createdAt: at,
+            updatedAt: at,
+          },
+        ]);
+      });
+    }
+
+    it("answers only set_aside rows that carry a proposal", () => {
+      seedBatchOn(sharedAccountId, "pend-1");
+      const rows = uow.read((r) =>
+        r.importRows.listPendingProposalsForAccount(alexViewer, sharedAccountId),
+      );
+      expect(rows.map((row) => row.id)).toEqual(["pend-1-open"]);
+    });
+
+    it("answers nothing for an undone batch", () => {
+      seedBatchOn(sharedAccountId, "pend-1");
+      uow.transaction((tx) => {
+        expect(tx.importBatches.markUndone("pend-1" as never, at)).toBe(true);
+      });
+      expect(
+        uow.read((r) => r.importRows.listPendingProposalsForAccount(alexViewer, sharedAccountId)),
+      ).toEqual([]);
+    });
+
+    it("is the viewer's own: a private account's rows hide from the partner", () => {
+      seedBatchOn(sharedAccountId, "pend-1");
+      seedBatchOn(alexPrivateAccountId, "pend-2");
+      expect(
+        uow
+          .read((r) =>
+            r.importRows.listPendingProposalsForAccount(alexViewer, alexPrivateAccountId),
+          )
+          .map((row) => row.id),
+      ).toEqual(["pend-2-open"]);
+      expect(
+        uow.read((r) =>
+          r.importRows.listPendingProposalsForAccount(samViewer, alexPrivateAccountId),
+        ),
+      ).toEqual([]);
+    });
+
+    it("answers nothing for an account without batches", () => {
+      expect(
+        uow.read((r) => r.importRows.listPendingProposalsForAccount(alexViewer, "nope" as never)),
+      ).toEqual([]);
+    });
+  });
 });

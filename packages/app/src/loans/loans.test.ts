@@ -401,6 +401,115 @@ describe("getLoanSchedule", () => {
     addLoanRateChange(ctx, { accountId: "loan-1", effectiveFrom: "2026-01-15", rate: "6" });
     expectAppError(() => getLoanSchedule(ctx, "loan-1"), "Validation");
   });
+
+  // Story 14.6: Loan detail counts the rate-change proposals waiting in Needs review.
+  it("counts open rate-change proposals, not ordinary rows; also without terms", () => {
+    const pushBatch = (
+      uow: MemoryUnitOfWork,
+      id: string,
+      accountId: string,
+      undoneAt: string | null = null,
+    ) => {
+      uow.state.importBatches.push({
+        id: id as never,
+        accountId: accountId as never,
+        source: "commbank_csv",
+        fileSha256: "a".repeat(64),
+        rowCount: 1,
+        newCount: 0,
+        dupCount: 0,
+        status: "committed",
+        importedByPersonId: "person-a" as never,
+        undoneAt,
+        reconcileStatus: null,
+        reconcileGapCents: null,
+        openingBalanceCents: null,
+        closingBalanceCents: null,
+        firstPostedOn: null,
+        lastPostedOn: null,
+        attachmentId: null,
+        statementMeta: null,
+        createdAt: STAMP,
+        updatedAt: STAMP,
+      });
+    };
+    const pushRow = (
+      uow: MemoryUnitOfWork,
+      batchId: string,
+      id: string,
+      status: "set_aside" | "committed",
+      proposal: string | null,
+    ) => {
+      uow.state.importRows.push({
+        id: id as never,
+        batchId: batchId as never,
+        rowNumber: uow.state.importRows.length + 1,
+        rawLine: "VARIABLE RATE CHANGE 5.99% EFF 01/11",
+        status,
+        reason: null,
+        proposal,
+        pdfPage: null,
+        createdAt: STAMP,
+        updatedAt: STAMP,
+      });
+    };
+    const rateChange = JSON.stringify({
+      kind: "rate_change",
+      ratePercent: "5.99",
+      effectiveFrom: "2026-11-01",
+    });
+
+    const { ctx, uow } = setup();
+    seedLoan(ctx);
+    expect(getLoanSchedule(ctx, "loan-1").pendingRateChangeProposals).toBe(0);
+
+    pushBatch(uow, "batch-1", "loan-1");
+    pushRow(uow, "batch-1", "row-rate", "set_aside", rateChange);
+    pushRow(uow, "batch-1", "row-legacy-rate", "set_aside", rateChange);
+    pushRow(
+      uow,
+      "batch-1",
+      "row-txn",
+      "set_aside",
+      JSON.stringify({
+        kind: "transaction",
+        postedOn: "2026-09-02",
+        amountCents: -1200,
+        description: "BOOKSTORE",
+      }),
+    );
+    // A stored proposal without `kind` is a transaction, and junk counts as nothing.
+    pushRow(
+      uow,
+      "batch-1",
+      "row-legacy",
+      "set_aside",
+      JSON.stringify({
+        postedOn: "2026-09-03",
+        amountCents: -900,
+        description: "CAFE",
+      }),
+    );
+    pushRow(uow, "batch-1", "row-junk", "set_aside", "{not json");
+    // Already terminal, so no longer waiting.
+    pushRow(uow, "batch-1", "row-done", "committed", rateChange);
+    // Another account's batch never counts here.
+    pushBatch(uow, "batch-2", "acc-main");
+    pushRow(uow, "batch-2", "row-other", "set_aside", rateChange);
+    // An undone batch is history: `undoImportBatch` resolves the item but leaves the rows
+    // `set_aside` with their proposals, so nothing may still wait there (Q2-A).
+    pushBatch(uow, "batch-undone", "loan-1", "2026-10-21T00:00:00.000Z");
+    pushRow(uow, "batch-undone", "row-undone", "set_aside", rateChange);
+    expect(getLoanSchedule(ctx, "loan-1").pendingRateChangeProposals).toBe(2);
+
+    // Terms absent too — the count rides the terms-free answer.
+    const { ctx: bare, uow: bareUow } = setup();
+    pushBatch(bareUow, "batch-1", "loan-1");
+    pushRow(bareUow, "batch-1", "row-rate", "set_aside", rateChange);
+    const bareResult = getLoanSchedule(bare, "loan-1");
+    expect(bareResult.schedule).toBeNull();
+    expect(bareResult.pendingRateChangeProposals).toBe(1);
+  });
 });
 
 // Story 14.2: entering a statement's interest figure corrects the schedule. The two write

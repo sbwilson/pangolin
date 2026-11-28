@@ -1,6 +1,6 @@
 import type { ImportBatchRepo, ImportBatchRow, ImportRowRepo, ImportRowRow } from "@pangolin/app";
 import type { Id } from "@pangolin/shared";
-import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import { visibleAccountId } from "../privacy.ts";
 import { importBatch } from "../schema/import-batch.ts";
@@ -239,6 +239,40 @@ export function createImportRowRepo(orm: Orm, check: () => void): ImportRowRepo 
         .where(and(eq(importRow.id, id), visible))
         .get();
       return row as ImportRowRow | undefined;
+    },
+
+    listPendingProposalsForAccount: (viewer, accountId) => {
+      check();
+      const visible = visibleAccountId(importBatch.accountId, viewer);
+      const rows = orm
+        .select({
+          id: importRow.id,
+          batchId: importRow.batchId,
+          rowNumber: importRow.rowNumber,
+          rawLine: importRow.rawLine,
+          status: importRow.status,
+          reason: importRow.reason,
+          proposal: importRow.proposal,
+          pdfPage: importRow.pdfPage,
+          createdAt: importRow.createdAt,
+          updatedAt: importRow.updatedAt,
+        })
+        .from(importRow)
+        .innerJoin(importBatch, eq(importRow.batchId, importBatch.id))
+        .where(
+          and(
+            eq(importBatch.accountId, accountId),
+            eq(importRow.status, "set_aside"),
+            isNotNull(importRow.proposal),
+            // An undone batch is history: its rows stay `set_aside` with their proposals, but
+            // nothing is open any more (story 14.6, Q2-A).
+            isNull(importBatch.undoneAt),
+            visible,
+          ),
+        )
+        .orderBy(asc(importRow.createdAt), asc(importRow.rowNumber))
+        .all();
+      return rows as ImportRowRow[];
     },
 
     updateStatus: (id, status, at, reason) => {
