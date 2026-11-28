@@ -111,6 +111,10 @@ async function setupProvider(page: Page): Promise<void> {
           baseUrl,
           model: m,
           apiKey: "mock-key",
+          // CI reaches mock-llm as `http://mock-llm:4111`, which is not a LAN host, so the
+          // row_interpret gate (set-aside.ts AD-6) needs the cloud_rows opt-in just as
+          // pdf-import.spec passes cloud_pdf. The host flow (127.0.0.1) ignores it.
+          cloudRows: true,
         }),
       });
       return { status: res.status, id: ((await res.json()) as { id: string }).id };
