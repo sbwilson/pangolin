@@ -46,7 +46,7 @@ describe("ledger and classification schema on SQLite", () => {
     expect(strict).toEqual([...names].sort());
   });
 
-  it("has real foreign keys where the plan says, and none on logo and property", () => {
+  it("has real foreign keys where the plan says, and none on logo", () => {
     const fks = (table: string) =>
       db
         .prepare(`SELECT "from" FROM pragma_foreign_key_list('${table}') ORDER BY "from"`)
@@ -55,8 +55,9 @@ describe("ledger and classification schema on SQLite", () => {
     expect(fks("transaction")).toEqual(
       ["account_id", "name_hidden_by", "payee_id", "performed_by", "transfer_group_id"].sort(),
     );
+    // Story 14.7 added the `property_id` foreign key with the `property` table.
     expect(fks("split")).toEqual(
-      ["activity_id", "category_id", "tax_category_id", "transaction_id"].sort(),
+      ["activity_id", "category_id", "property_id", "tax_category_id", "transaction_id"].sort(),
     );
     expect(fks("review_item")).toEqual(["account_id", "person_id"]);
     expect(fks("payee")).toEqual(["default_category_id", "origin_account_id", "scope_person_id"]);
@@ -125,6 +126,60 @@ describe("ledger and classification schema on SQLite", () => {
         "INSERT INTO review_item (id, kind, account_id, person_id, entity_ref, dedupe_key, created_at) VALUES ('R2','k','A1','P1','e','d2','t')",
       ),
     ).toThrow(/review_item_scope/);
+    old.close();
+  });
+
+  it("keeps rows and links when 0033 upgrades to 0034", () => {
+    // Story 14.7's split rebuild on a populated database: the row survives with its NULL
+    // `property_id`, the new foreign key bites, the 0012 FTS triggers come back attached,
+    // and every table is still STRICT (the runner refuses otherwise).
+    const old = openDatabase(join(dir, "upgrade-0034.sqlite"));
+    const migrations = loadMigrations(packageMigrationsDir);
+    migrate(old, migrations.slice(0, 34));
+    old.exec(`
+      INSERT INTO person (id, display_name, colour, created_at, updated_at) VALUES ('P1','A','#000000','t','t');
+      INSERT INTO account (id, name, type, currency, is_private, created_at, updated_at) VALUES ('A1','Joint','transaction','AUD',0,'t','t');
+      INSERT INTO "transaction" (id, account_id, posted_on, amount_cents, description_raw, status, fingerprint, fingerprint_version, created_at, updated_at) VALUES ('T1','A1','2026-09-01',-100,'coffee','posted','T1',0,'t','t');
+      INSERT INTO split (id, transaction_id, amount_cents, beneficiary, created_at, updated_at) VALUES ('S1','T1',-100,'shared','t','t');
+    `);
+    expect(migrate(old, migrations.slice(0, 35)).applied).toEqual(["0034_property_table"]);
+    expect(old.pragma("foreign_key_check")).toEqual([]);
+    expect(old.prepare("SELECT id, property_id FROM split").all()).toEqual([
+      { id: "S1", property_id: null },
+    ]);
+    // STRICT survived the hand-edit, for the new table and the rebuilt one.
+    expect(
+      old
+        .prepare(
+          "SELECT name FROM pragma_table_list WHERE strict = 1 AND name IN ('property','split') ORDER BY name",
+        )
+        .pluck()
+        .all(),
+    ).toEqual(["property", "split"]);
+    // The triggers 0034 recreates are attached: a new split fires them without error.
+    expect(
+      old
+        .prepare(
+          "SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name IN ('txn_fts_split_insert','txn_fts_split_update','txn_fts_split_delete') ORDER BY name",
+        )
+        .pluck()
+        .all(),
+    ).toEqual(["txn_fts_split_delete", "txn_fts_split_insert", "txn_fts_split_update"]);
+    // The foreign key is live: an unknown property is refused, a real one links.
+    expect(() =>
+      old.exec(
+        "INSERT INTO split (id, transaction_id, amount_cents, beneficiary, property_id, created_at, updated_at) VALUES ('S2','T1',-50,'shared','NOPE','t','t')",
+      ),
+    ).toThrow(/FOREIGN KEY/);
+    old.exec(
+      "INSERT INTO property (id, name, kind, value_account_id, created_at, updated_at) VALUES ('PR1','Flat','investment','A1','t','t')",
+    );
+    old.exec(
+      "INSERT INTO split (id, transaction_id, amount_cents, beneficiary, property_id, created_at, updated_at) VALUES ('S2','T1',-50,'shared','PR1','t','t')",
+    );
+    expect(old.prepare("SELECT count(*) FROM split WHERE property_id = 'PR1'").pluck().get()).toBe(
+      1,
+    );
     old.close();
   });
 });

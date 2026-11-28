@@ -132,6 +132,23 @@ export const institutionsAndAccounts: SeedModule = {
         [{ person: b, shareBp: 10000 }],
         { isPrivate: true, isSavings: true },
       ),
+      // Story 14.7: the investment property's value and its dedicated loan. Both stay visible
+      // to the household (not private); the value account's ownership is wholly person A's, so
+      // the property's owner shares read from `account_owner` while B remains a viewer.
+      account(
+        ACCOUNT_KEYS.investmentProperty,
+        "Investment property",
+        "property",
+        INSTITUTION_KEYS.harbour,
+        [{ person: a, shareBp: 10000 }],
+      ),
+      account(
+        ACCOUNT_KEYS.investmentLoan,
+        "Investment property loan",
+        "home_loan",
+        INSTITUTION_KEYS.harbour,
+        [{ person: a, shareBp: 10000 }],
+      ),
     ];
     const accounts = events.filter((e): e is AccountCreatedEvent => e.type === "account.created");
     return {

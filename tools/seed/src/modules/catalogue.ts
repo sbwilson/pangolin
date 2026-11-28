@@ -21,6 +21,9 @@ export const ACCOUNT_KEYS = {
   card: "joint-credit-card",
   privateA: "person-a-private",
   privateB: "person-b-private",
+  /** Story 14.7: the investment property's value account and its dedicated home loan. */
+  investmentProperty: "investment-property",
+  investmentLoan: "investment-loan",
 } as const;
 
 /** Each account's balance on the day before the window opens (AD-12: loans and cards negative). */
@@ -35,6 +38,10 @@ export const OPENING_CENTS: Readonly<Record<string, number>> = {
   [ACCOUNT_KEYS.card]: -120_000,
   [ACCOUNT_KEYS.privateA]: 380_000,
   [ACCOUNT_KEYS.privateB]: 900_000,
+  // Story 14.7: the value account opens at yesterday's valuation and walks with its rent and
+  // costs; the loan opens at the drawn amount and walks with its repayment/interest pairs.
+  [ACCOUNT_KEYS.investmentProperty]: 84_000_000,
+  [ACCOUNT_KEYS.investmentLoan]: -54_000_000,
 };
 
 export const cat = (group: string, name: string): CategoryRef => ({ group, name });

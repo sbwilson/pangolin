@@ -419,7 +419,7 @@ export interface SplitRow {
   readonly activityId: Id<"Activity"> | null;
   /** `shared` or a person ID. A private account's splits carry its owner. */
   readonly beneficiary: string;
-  /** No foreign key until the property table exists. */
+  /** The linked property; SetSplits refuses an id the viewer cannot see (story 14.7). */
   readonly propertyId: string | null;
   readonly taxCategoryId: Id<"TaxCategory"> | null;
   /** Deductible share in basis points, 0 to 10000, or null when not set. */
@@ -1496,6 +1496,48 @@ export interface LoanRepo {
   clearOffsetTo(accountId: Id<"Account">): void;
 }
 
+/**
+ * `property`: a dwelling with its value account and optional home loan (AD-22, data model
+ * § Accounts). `kind` is `investment` or `home`. Soft-deletes like `account`: a deleted
+ * property is visible to nobody and no repository returns it. Money links to it through
+ * `split.property_id`.
+ */
+export interface PropertyRow {
+  readonly id: Id<"Property">;
+  readonly name: string;
+  readonly place: string | null;
+  readonly kind: "investment" | "home";
+  /** The `property`-type account carrying the value. */
+  readonly valueAccountId: Id<"Account">;
+  /** The `home_loan` account funding it; null while nothing is attached. */
+  readonly loanAccountId: Id<"Account"> | null;
+  readonly weeklyRentCents: number | null;
+  readonly purchasePriceCents: number | null;
+  readonly purchasedOn: string | null;
+  readonly costBaseAdjustmentsCents: number | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/**
+ * Property rows, scoped to the most restrictive of the value and loan accounts (AD-3, AD-22):
+ * both must be visible to the viewer, a null loan account scopes on the value account alone.
+ */
+export interface PropertyRepo {
+  /**
+   * The property with that id visible to this viewer, or undefined — a property whose loan
+   * account is hidden reads as absent, the same as one that does not exist.
+   */
+  get(viewer: Viewer, id: Id<"Property">): PropertyRow | undefined;
+  /** Every property the viewer can see, oldest first. */
+  listVisible(viewer: Viewer): readonly PropertyRow[];
+  /**
+   * Adds one property. The ids must exist and stay live; the use case checked both accounts
+   * with `accounts.findVisible` first — the scope rule guards reads, not this insert.
+   */
+  insert(row: PropertyRow): void;
+}
+
 /** `budget`: category or group spending caps (AD-10, AD-22, CAP-4). */
 export interface BudgetRow {
   readonly id: Id<"Budget">;
@@ -2274,6 +2316,7 @@ export interface TxRepos {
   readonly payAnchors: PayAnchorRepo;
   readonly forecastAssumptions: ForecastAssumptionRepo;
   readonly loans: LoanRepo;
+  readonly properties: PropertyRepo;
   readonly budgets: BudgetRepository;
   readonly recurringSeries: RecurringSeriesRepo;
   readonly goals: GoalRepo;
@@ -2373,6 +2416,7 @@ export interface ReadRepos {
   >;
   readonly forecastAssumptions: Pick<ForecastAssumptionRepo, "get" | "listMortgages">;
   readonly loans: Pick<LoanRepo, "findTerms" | "listRateChanges" | "listInterestEntries">;
+  readonly properties: Pick<PropertyRepo, "get" | "listVisible">;
   readonly budgets: Pick<
     BudgetRepository,
     "findById" | "listVisible" | "calculateSpent" | "calculateHistoricalSpent"

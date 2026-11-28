@@ -66,8 +66,13 @@ describe("home-loan", () => {
 
   it("states its expectations from its own events", () => {
     const out = runSeed({ today: TODAY, modules: defaultModules });
-    const terms = out.events.find((e) => e.type === "loan.terms.set");
-    const rateChanges = out.events.filter((e) => e.type === "loan.rate-change.created");
+    // Story 14.7 added a second loan, so the tracer's own events are selected by account.
+    const terms = out.events
+      .filter((e) => e.type === "loan.terms.set")
+      .find((e) => e.account === ACCOUNT_KEYS.fortnightlyLoan);
+    const rateChanges = out.events
+      .filter((e) => e.type === "loan.rate-change.created")
+      .filter((e) => e.account === ACCOUNT_KEYS.fortnightlyLoan);
     const mine = Object.fromEntries(
       Object.entries(out.expectations).filter(([key]) => key.startsWith("home-loan.")),
     );

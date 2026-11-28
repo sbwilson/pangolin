@@ -28,6 +28,7 @@ import {
   listLogins,
   listTransactions,
   type PersonViewer,
+  type PropertyRow,
   personViewer,
   REPAYMENT_CADENCES,
   recordBalanceSnapshot,
@@ -42,6 +43,7 @@ import {
   updateHouseholdSettingsInput,
   upsertForecastAssumptions,
   upsertPayAnchor,
+  write,
 } from "@pangolin/app";
 import { systemViewer } from "@pangolin/app/system-viewer";
 import { z } from "zod";
@@ -109,6 +111,8 @@ const splitSchema = z.strictObject({
   category: categoryRef.optional(),
   beneficiary: key.optional(),
   tags: z.array(key).optional(),
+  /** The key of a property this split links to (story 14.7). */
+  property: key.optional(),
 });
 
 const EVENT_SCHEMAS = {
@@ -309,6 +313,22 @@ const EVENT_SCHEMAS = {
     /** A decimal-string percent; the use case refuses anything else when it applies. */
     rate: z.string().min(1),
   }),
+  "property.created": z.strictObject({
+    type: z.literal("property.created"),
+    module: moduleName,
+    key,
+    name: key,
+    place: key.nullable().optional(),
+    kind: z.enum(["investment", "home"]),
+    /** The key of the `property`-type value account. */
+    valueAccount: key,
+    /** The key of the `home_loan` account funding it; null while it carries none. */
+    loanAccount: key.nullable().optional(),
+    weeklyRentCents: z.number().int().nonnegative().nullable().optional(),
+    purchasePriceCents: z.number().int().positive().nullable().optional(),
+    purchasedOn: dateString.nullable().optional(),
+    costBaseAdjustmentsCents: z.number().int().nullable().optional(),
+  }),
 } as const;
 
 type EventType = keyof typeof EVENT_SCHEMAS;
@@ -464,6 +484,7 @@ function checkReferences(event: SeedEvent, known: SeedKnown, at: string): string
       break;
     case "loan.terms.set":
     case "loan.rate-change.created":
+    case "property.created":
       // Only the shared reference rules apply to these.
       break;
     case "institution.created":
@@ -586,6 +607,7 @@ function applyEvents(
   const goals: Record<string, Id<"Goal">> = {};
   const stages: Record<string, Id<"AllocationStage">> = {};
   const goalRules: Record<string, Id<"GoalRule">> = {};
+  const properties: Record<string, string> = {};
   let categoryIds: Map<string, string> | undefined;
   let categoryGroupIds: Map<string, string> | undefined;
 
@@ -746,6 +768,7 @@ function applyEvents(
                 ? "shared"
                 : (people[s.beneficiary] as string),
           tagIds: s.tags?.map((t) => tags[t] as string) ?? [],
+          propertyId: s.property === undefined ? null : (properties[s.property] as string),
         }));
 
         pendingTransactions.push({
@@ -915,6 +938,39 @@ function applyEvents(
           rate: event.rate,
         });
         break;
+      case "property.created": {
+        // No use case creates a property yet (its detail route is entry 9), so this is the one
+        // place the loader writes the row itself — through `write`, with the `create` audit row
+        // AD-1 asks every write for.
+        const row: PropertyRow = {
+          id: deps.newId<"Property">(),
+          name: event.name,
+          place: event.place ?? null,
+          kind: event.kind,
+          valueAccountId: accounts[event.valueAccount] as Id<"Account">,
+          loanAccountId:
+            event.loanAccount == null ? null : (accounts[event.loanAccount] as Id<"Account">),
+          weeklyRentCents: event.weeklyRentCents ?? null,
+          purchasePriceCents: event.purchasePriceCents ?? null,
+          purchasedOn: event.purchasedOn ?? null,
+          costBaseAdjustmentsCents: event.costBaseAdjustmentsCents ?? null,
+          createdAt: deps.clock.now().toString(),
+          updatedAt: deps.clock.now().toString(),
+        };
+        write(ctx, (tx, audit) => {
+          tx.properties.insert(row);
+          audit({
+            entity: "property",
+            entityId: row.id,
+            accountId: row.valueAccountId,
+            action: "create",
+            before: null,
+            after: row,
+          });
+        });
+        properties[event.key] = row.id;
+        break;
+      }
     }
   }
   flushTransactions();

@@ -108,6 +108,8 @@ export interface SeedSplit {
   readonly beneficiary?: string;
   /** Keys of tags. */
   readonly tags?: readonly string[];
+  /** The key of a property this split is linked to (story 14.7); omitted means unlinked. */
+  readonly property?: string;
 }
 
 /** A posted transaction as the world records it (the `transaction.created` events so far). */
@@ -211,6 +213,26 @@ export interface WorldLoanRateChange {
   readonly rate: string;
 }
 
+/**
+ * A property (story 14.7): its value lives in the `property`-type account `valueAccount` and
+ * its debt, when any, in the `home_loan` account `loanAccount`. Splits link to it by key.
+ */
+export interface WorldProperty {
+  readonly key: string;
+  readonly name: string;
+  readonly place: string | null;
+  /** `investment` or `home`. */
+  readonly kind: string;
+  /** The key of the `property`-type value account. */
+  readonly valueAccount: string;
+  /** The key of the `home_loan` account funding it, or null while it carries none. */
+  readonly loanAccount: string | null;
+  readonly weeklyRentCents: number | null;
+  readonly purchasePriceCents: number | null;
+  readonly purchasedOn: string | null;
+  readonly costBaseAdjustmentsCents: number | null;
+}
+
 export type SeedProfile = "default" | "perf";
 
 export interface World {
@@ -234,6 +256,7 @@ export interface World {
   readonly goalRules: readonly WorldGoalRule[];
   readonly loanTerms: readonly WorldLoanTerms[];
   readonly loanRateChanges: readonly WorldLoanRateChange[];
+  readonly properties: readonly WorldProperty[];
   readonly merchants: readonly WorldMerchant[];
   readonly bills: readonly WorldBill[];
   /** @internal */
@@ -410,6 +433,14 @@ export interface LoanRateChangeCreatedEvent {
   readonly rate: string;
 }
 
+/**
+ * Adds a property. Applied through the property repository (story 14.7): no use case creates
+ * one yet, so the loader inserts the row and audits it as a `create`.
+ */
+export interface PropertyCreatedEvent extends WorldProperty {
+  readonly type: "property.created";
+}
+
 /** Everything a module may emit. Later epics add events here and to the server's loader. */
 export type SeedEvent =
   | PersonCreatedEvent
@@ -430,7 +461,8 @@ export type SeedEvent =
   | GoalCreatedEvent
   | GoalRuleCreatedEvent
   | LoanTermsSetEvent
-  | LoanRateChangeCreatedEvent;
+  | LoanRateChangeCreatedEvent
+  | PropertyCreatedEvent;
 
 /** An event as it appears in the seed output: stamped with the module that emitted it. */
 export type EmittedEvent = SeedEvent & { readonly module: string };
@@ -459,6 +491,7 @@ export function emptyWorld(
     goalRules: [],
     loanTerms: [],
     loanRateChanges: [],
+    properties: [],
     merchants: [],
     bills: [],
     _known: emptySeedKnown(),
@@ -507,6 +540,7 @@ function knownOf(world: World): SeedKnown {
   for (const change of world.loanRateChanges) {
     known.loanTerms.get(change.account)?.rates.add(change.effectiveFrom);
   }
+  for (const property of world.properties) known.properties.add(property.key);
   return known;
 }
 
@@ -531,6 +565,7 @@ function cloneKnown(k: SeedKnown): SeedKnown {
         { startOn: terms.startOn, rates: new Set(terms.rates) },
       ]),
     ),
+    properties: new Set(k.properties),
   };
 }
 
@@ -553,6 +588,7 @@ export function applyEvents(world: World, events: readonly SeedEvent[]): World {
   const goalRules = [...world.goalRules];
   const loanTerms = [...world.loanTerms];
   const loanRateChanges = [...world.loanRateChanges];
+  const properties = [...world.properties];
   const merchants = [...world.merchants];
   const bills = [...world.bills];
 
@@ -732,6 +768,20 @@ export function applyEvents(world: World, events: readonly SeedEvent[]): World {
           rate: event.rate,
         });
         break;
+      case "property.created":
+        properties.push({
+          key: event.key,
+          name: event.name,
+          place: event.place ?? null,
+          kind: event.kind,
+          valueAccount: event.valueAccount,
+          loanAccount: event.loanAccount ?? null,
+          weeklyRentCents: event.weeklyRentCents ?? null,
+          purchasePriceCents: event.purchasePriceCents ?? null,
+          purchasedOn: event.purchasedOn ?? null,
+          costBaseAdjustmentsCents: event.costBaseAdjustmentsCents ?? null,
+        });
+        break;
       case "balance.recorded":
       case "transaction.name-hidden":
       case "transfer.grouped":
@@ -758,6 +808,7 @@ export function applyEvents(world: World, events: readonly SeedEvent[]): World {
     goalRules,
     loanTerms,
     loanRateChanges,
+    properties,
     merchants,
     bills,
     _known: known,

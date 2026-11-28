@@ -2,13 +2,13 @@ import { sql } from "drizzle-orm";
 import { check, index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { activity } from "./activity.ts";
 import { category } from "./category.ts";
+import { property } from "./property.ts";
 import { taxCategory } from "./tax-category.ts";
 import { transaction } from "./transaction.ts";
 
 /**
  * Where the money went: at least one per transaction. `beneficiary` is `shared` or a person ID
- * (a private account's splits carry its owner). `property_id` has no foreign key until the
- * property table exists.
+ * (a private account's splits carry its owner).
  */
 export const split = sqliteTable(
   "split",
@@ -21,7 +21,7 @@ export const split = sqliteTable(
     categoryId: text("category_id").references(() => category.id),
     activityId: text("activity_id").references(() => activity.id),
     beneficiary: text("beneficiary").notNull(),
-    propertyId: text("property_id"),
+    propertyId: text("property_id").references(() => property.id),
     taxCategoryId: text("tax_category_id").references(() => taxCategory.id),
     deductibleBp: integer("deductible_bp"),
     memo: text("memo"),

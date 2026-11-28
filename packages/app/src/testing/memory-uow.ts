@@ -84,6 +84,8 @@ import type {
   PersonRow,
   PlanningSettingRepo,
   PlanningSettingRow,
+  PropertyRepo,
+  PropertyRow,
   RecoveryBundleRow,
   RecoveryCodeRepo,
   RecoveryCodeRow,
@@ -189,6 +191,8 @@ export interface MemoryState {
   loanTerms: LoanTermsRow[];
   loanRateChanges: LoanRateChangeRow[];
   loanInterestEntries: LoanInterestEntryRow[];
+  /** `property` rows (story 14.7); visibility follows the value and loan accounts. */
+  properties: PropertyRow[];
   budgets: BudgetRow[];
   recurringSeries: RecurringSeriesRow[];
   goals: GoalRow[];
@@ -1127,6 +1131,52 @@ function accountVisible(working: MemoryState, viewer: Viewer, account: AccountRo
   return working.accountOwners.some(
     (owner) => owner.accountId === account.id && owner.personId === viewer.personId,
   );
+}
+
+/**
+ * The memory mirror of `db/repositories/properties.ts` (story 14.7): a property is visible
+ * only when its value account and, when present, its loan account are both visible — the
+ * most restrictive of the two (AD-22). `accountVisible` already excludes deleted accounts,
+ * matching the SQL fragment's `deleted_at IS NULL`.
+ */
+function propertiesRepo(working: MemoryState, check: () => void): PropertyRepo {
+  const visible = (viewer: Viewer, row: PropertyRow): boolean => {
+    const value = working.accounts.find((a) => a.id === row.valueAccountId);
+    if (value === undefined || !accountVisible(working, viewer, value)) return false;
+    if (row.loanAccountId !== null) {
+      const loan = working.accounts.find((a) => a.id === row.loanAccountId);
+      if (loan === undefined || !accountVisible(working, viewer, loan)) return false;
+    }
+    return true;
+  };
+  return {
+    get: (viewer, id) => {
+      check();
+      requireViewer(viewer);
+      const row = working.properties.find((p) => p.id === id);
+      return row !== undefined && visible(viewer, row) ? row : undefined;
+    },
+    listVisible: (viewer) => {
+      check();
+      requireViewer(viewer);
+      return working.properties
+        .filter((p) => visible(viewer, p))
+        .slice()
+        .sort((a, b) =>
+          a.createdAt === b.createdAt ? (a.id < b.id ? -1 : 1) : a.createdAt < b.createdAt ? -1 : 1,
+        );
+    },
+    insert: (row) => {
+      check();
+      checked(row.kind === "investment" || row.kind === "home", "property_kind");
+      references(working.accounts, row.valueAccountId, "property.value_account_id");
+      references(working.accounts, row.loanAccountId, "property.loan_account_id");
+      if (working.properties.some((p) => p.id === row.id)) {
+        throw new Error("UNIQUE constraint failed: property.id");
+      }
+      working.properties.push(row);
+    },
+  };
 }
 
 function accountRepo(working: MemoryState, check: () => void): AccountRepo {
@@ -4259,6 +4309,7 @@ export function memoryUnitOfWork(
       loanTerms: [],
       loanRateChanges: [],
       loanInterestEntries: [],
+      properties: [],
       budgets: [],
       recurringSeries: [],
       goals: [],
@@ -4333,6 +4384,7 @@ export function memoryUnitOfWork(
         loanTerms: [...uow.state.loanTerms],
         loanRateChanges: [...uow.state.loanRateChanges],
         loanInterestEntries: [...uow.state.loanInterestEntries],
+        properties: [...uow.state.properties],
         budgets: [...uow.state.budgets],
         recurringSeries: [...uow.state.recurringSeries],
         goals: [...uow.state.goals],
@@ -4395,6 +4447,7 @@ export function memoryUnitOfWork(
         payAnchors: payAnchorRepo(working, check),
         forecastAssumptions: forecastAssumptionRepo(working, check),
         loans: loansRepo(working, check),
+        properties: propertiesRepo(working, check),
         budgets: budgetRepo(working, check),
         recurringSeries: recurringSeriesRepo(working, check),
         goals: goalRepo(working, check),
@@ -4595,6 +4648,10 @@ export function memoryUnitOfWork(
           listRateChanges: (accountId) => loansRepo(uow.state, check).listRateChanges(accountId),
           listInterestEntries: (accountId) =>
             loansRepo(uow.state, check).listInterestEntries(accountId),
+        },
+        properties: {
+          get: (viewer, id) => propertiesRepo(uow.state, check).get(viewer, id),
+          listVisible: (viewer) => propertiesRepo(uow.state, check).listVisible(viewer),
         },
         budgets: {
           findById: (viewer, id) => budgetRepo(uow.state, check).findById(viewer, id),

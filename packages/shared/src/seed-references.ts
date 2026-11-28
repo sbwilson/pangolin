@@ -35,6 +35,8 @@ export type SeedReferenceEvent =
             readonly amountCents: number;
             readonly beneficiary?: string | undefined;
             readonly tags?: readonly string[] | undefined;
+            /** The key of a property created earlier (story 14.7). */
+            readonly property?: string | undefined;
           }[]
         | undefined;
     }
@@ -138,6 +140,14 @@ export type SeedReferenceEvent =
       readonly account: string;
       /** `YYYY-MM-DD`; never before the loan's `startOn`, never twice on one day. */
       readonly effectiveFrom: string;
+    }
+  | {
+      readonly type: "property.created";
+      readonly key: string;
+      /** The key of the `property`-type value account. */
+      readonly valueAccount: string;
+      /** The key of the `home_loan` account funding it; absent or null while it carries none. */
+      readonly loanAccount?: string | null | undefined;
     };
 
 /** What the events checked so far created, by key. */
@@ -164,6 +174,8 @@ export interface SeedKnown {
   readonly goals: Set<string>;
   readonly stages: Set<string>;
   readonly goalRules: Set<string>;
+  /** Property keys created by an earlier `property.created` (story 14.7). */
+  readonly properties: Set<string>;
   /**
    * Account keys whose loan terms an earlier event set, with the loan's `startOn` and the
    * `effectiveFrom` days of the rate changes recorded so far.
@@ -186,6 +198,7 @@ export function emptySeedKnown(): SeedKnown {
     goals: new Set(),
     stages: new Set(),
     goalRules: new Set(),
+    properties: new Set(),
     loanTerms: new Map(),
   };
 }
@@ -194,7 +207,8 @@ export function emptySeedKnown(): SeedKnown {
  * Checks one event against `known` (what the events before it created), naming each problem, and
  * records what it creates in `known`. The rules: keys are unique per kind, and every key an
  * event names (owner, institution, origin account, account, payee, tag, beneficiary, person,
- * transaction) was created earlier; an origin account is private; splits add up to the amount.
+ * transaction, property) was created earlier; an origin account is private; splits add up to
+ * the amount.
  */
 export function checkSeedReferences(event: SeedReferenceEvent, known: SeedKnown): string[] {
   const problems: string[] = [];
@@ -273,6 +287,9 @@ export function checkSeedReferences(event: SeedReferenceEvent, known: SeedKnown)
           else if (account?.isPrivate && account.owners[0] !== beneficiary) {
             bad(`a private account's splits belong to its owner, not "${beneficiary}"`);
           }
+        }
+        if (split.property !== undefined && !known.properties.has(split.property)) {
+          bad(`unknown property "${split.property}"`);
         }
       }
       known.transactions.set(event.key, {
@@ -400,6 +417,23 @@ export function checkSeedReferences(event: SeedReferenceEvent, known: SeedKnown)
         }
         terms.rates.add(event.effectiveFrom);
       }
+      break;
+    }
+    case "property.created": {
+      if (known.properties.has(event.key)) bad(`property key "${event.key}" is used twice`);
+      const value = known.accounts.get(event.valueAccount);
+      if (value === undefined) bad(`unknown account "${event.valueAccount}"`);
+      else if (value.type !== undefined && value.type !== "property") {
+        bad(`account "${event.valueAccount}" is not a property account`);
+      }
+      if (event.loanAccount != null) {
+        const loan = known.accounts.get(event.loanAccount);
+        if (loan === undefined) bad(`unknown loan account "${event.loanAccount}"`);
+        else if (loan.type !== undefined && loan.type !== "home_loan") {
+          bad(`account "${event.loanAccount}" is not a home loan`);
+        }
+      }
+      known.properties.add(event.key);
       break;
     }
     case "household.settings":

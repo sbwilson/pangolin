@@ -66,6 +66,37 @@ function setup() {
   return { uow, sys, a, b, of, shared, privateA, cat, cat2, activity, tax, create };
 }
 
+/**
+ * Writes a property row directly through the unit of work: story 14.7 ships the table and
+ * repository; the create-property use case is a later entry.
+ */
+function insertProperty(
+  uow: ReturnType<typeof memoryUnitOfWork>,
+  row: {
+    id: string;
+    valueAccountId: string;
+    loanAccountId?: string;
+    kind?: "investment" | "home";
+  },
+): void {
+  uow.transaction((tx) => {
+    tx.properties.insert({
+      id: row.id as Id<"Property">,
+      name: "Flat",
+      place: null,
+      kind: row.kind ?? "investment",
+      valueAccountId: row.valueAccountId as Id<"Account">,
+      loanAccountId: (row.loanAccountId ?? null) as Id<"Account"> | null,
+      weeklyRentCents: null,
+      purchasePriceCents: null,
+      purchasedOn: null,
+      costBaseAdjustmentsCents: null,
+      createdAt: "2026-09-01T00:00:00.000Z",
+      updatedAt: "2026-09-01T00:00:00.000Z",
+    });
+  });
+}
+
 const codeOf = (fn: () => unknown): unknown => {
   try {
     fn();
@@ -323,30 +354,86 @@ describe("ledger.setSplits", () => {
     expect(uow.state.splits.filter((s) => s.activityId === activity)).toHaveLength(1);
   });
 
-  it("refuses a property on any split, writing nothing", () => {
-    const { uow, a, of, privateA, shared, create } = setup();
-    const audits = uow.state.audit.length;
-    for (const account of [shared, privateA]) {
-      const id = create(account);
-      const before = JSON.stringify(uow.state.splits);
-      const audited = uow.state.audit.length;
-      expect(
-        codeOf(() =>
-          setSplits(of(a), {
-            transactionId: id,
-            splits: [{ amountCents: -1000, propertyId: "01J0000000000000000000PROP" }],
-          }),
-        ),
-      ).toBe("Validation");
-      expect(JSON.stringify(uow.state.splits)).toBe(before);
-      expect(uow.state.audit).toHaveLength(audited);
-      // A null property is still fine.
-      expect(
-        setSplits(of(a), { transactionId: id, splits: [{ amountCents: -1000, propertyId: null }] })
-          .remainingCents,
-      ).toBe(0);
-    }
-    expect(uow.state.audit.length).toBeGreaterThan(audits);
+  it("links a split to a visible property, clears on null, and audits as one update", () => {
+    const { uow, a, of, shared, create } = setup();
+    insertProperty(uow, { id: "P1", valueAccountId: shared });
+    const id = create(shared);
+    const result = setSplits(of(a), {
+      transactionId: id,
+      splits: [{ amountCents: -1000, propertyId: "P1" }],
+    });
+    expect(result.remainingCents).toBe(0);
+    expect(uow.state.splits.map((s) => s.propertyId)).toEqual(["P1"]);
+    const audit = uow.state.audit.filter(
+      (e) => e.entity === "transaction" && e.entityId === id && e.action === "update",
+    );
+    expect(audit).toHaveLength(1);
+    expect(JSON.stringify(audit[0]?.after)).toContain("P1");
+    setSplits(of(a), { transactionId: id, splits: [{ amountCents: -1000, propertyId: null }] });
+    expect(uow.state.splits.map((s) => s.propertyId)).toEqual([null]);
+  });
+
+  it("refuses an unknown propertyId, writing nothing", () => {
+    const { uow, a, of, shared, create } = setup();
+    const id = create(shared);
+    const before = JSON.stringify(uow.state.splits);
+    const audited = uow.state.audit.length;
+    expect(
+      codeOf(() =>
+        setSplits(of(a), {
+          transactionId: id,
+          splits: [{ amountCents: -1000, propertyId: "01J0000000000000000000PROP" }],
+        }),
+      ),
+    ).toBe("Validation");
+    expect(JSON.stringify(uow.state.splits)).toBe(before);
+    expect(uow.state.audit).toHaveLength(audited);
+    // A null property stays fine.
+    expect(
+      setSplits(of(a), { transactionId: id, splits: [{ amountCents: -1000, propertyId: null }] })
+        .remainingCents,
+    ).toBe(0);
+  });
+
+  it("refuses a property whose loan account is a partner's, and accepts it for that partner", () => {
+    const { uow, sys, a, b, of, shared, create } = setup();
+    const loanB = createAccount(sys, {
+      name: "B private loan",
+      type: "home_loan",
+      currency: "AUD",
+      isPrivate: true,
+      owners: [{ personId: b, shareBp: 10000 }],
+    });
+    insertProperty(uow, { id: "P2", valueAccountId: shared, loanAccountId: loanB });
+    const idA = create(shared);
+    const before = JSON.stringify(uow.state.splits);
+    const audited = uow.state.audit.length;
+    expect(
+      codeOf(() =>
+        setSplits(of(a), {
+          transactionId: idA,
+          splits: [{ amountCents: -1000, propertyId: "P2" }],
+        }),
+      ),
+    ).toBe("Validation");
+    expect(JSON.stringify(uow.state.splits)).toBe(before);
+    expect(uow.state.audit).toHaveLength(audited);
+    // B sees the property: the loan is theirs and the value account is shared.
+    const idB = createAccount(of(b), {
+      name: "B cash",
+      type: "transaction",
+      currency: "AUD",
+      isPrivate: true,
+      owners: [{ personId: b, shareBp: 10000 }],
+    });
+    const txnB = createTransaction(of(b), {
+      accountId: idB,
+      postedOn: "2026-09-01",
+      amountCents: -1000,
+      description: "Shop",
+    });
+    setSplits(of(b), { transactionId: txnB, splits: [{ amountCents: -1000, propertyId: "P2" }] });
+    expect(uow.state.splits.find((s) => s.propertyId === "P2")).toBeDefined();
   });
 
   it("keeps an omitted field, clears on null, and records the user source on change only", () => {

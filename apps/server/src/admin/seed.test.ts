@@ -156,6 +156,7 @@ describe("applySeed", () => {
     expect(entities("balance_snapshot")).toHaveLength(count("balance_snapshot") as number);
     expect(entities("tag")).toHaveLength(count("tag") as number);
     expect(entities("payee")).toHaveLength(count("payee") as number);
+    expect(entities("property")).toHaveLength(count("property") as number);
     expect(entities("transaction").filter((r) => r.action === "create")).toHaveLength(
       count('"transaction"') as number,
     );
@@ -177,6 +178,7 @@ describe("applySeed", () => {
       "credit_card",
       "home_loan",
       "offset",
+      "property",
       "savings",
       "transaction",
     ]);
@@ -198,7 +200,15 @@ describe("applySeed", () => {
       ["Person A private", 1],
       ["Person B private", 1],
     ]);
-    expect(rows.every((r) => r.is_private === 1 || r.n === 2)).toBe(true);
+    // Story 14.7: the investment property's value account and its loan are visible to the
+    // household but owned by person A alone — the property's owner shares come from these rows.
+    expect(shares("Investment property")).toEqual(["10000"]);
+    expect(shares("Investment property loan")).toEqual(["10000"]);
+    const soleOwnerShared = rows.filter((r) => r.is_private === 0 && r.n === 1).map((r) => r.name);
+    expect(soleOwnerShared).toEqual(["Investment property", "Investment property loan"]);
+    expect(
+      rows.every((r) => r.is_private === 1 || r.n === 2 || soleOwnerShared.includes(r.name)),
+    ).toBe(true);
   });
 
   it("audits a settings change too", () => {
@@ -416,7 +426,7 @@ describe("parseSeed references", () => {
   });
 
   it("rejects reused keys and a balance for an unknown account", () => {
-    const txn = indexOf((e) => e.type === "transaction.created");
+    const txn = indexOf((e) => e.type === "transaction.created" && e.key === "txn-0001");
     reject(
       changed((e) => {
         e.push(structuredClone(e[txn] as SeedEventShape));
@@ -810,8 +820,16 @@ describe("linkSeed", () => {
     const accountNames = new Map(
       eventsOf("account.created").map((a) => [a.key as string, a.name as string]),
     );
+    // `balanceAsOf` reads cash types only (AD-19); the investment property's value account
+    // carries a valuation, and its snapshot row is checked by count, not through that use case.
+    const valuationOnly = new Set(
+      eventsOf("account.created")
+        .filter((a) => a.accountType === "property")
+        .map((a) => a.key as string),
+    );
     expect(Object.keys(closing)).toHaveLength(eventsOf("account.created").length);
     for (const [key, cents] of Object.entries(closing)) {
+      if (valuationOnly.has(key)) continue;
       const id = db
         .prepare("SELECT id FROM account WHERE name = ?")
         .pluck()
@@ -821,6 +839,33 @@ describe("linkSeed", () => {
         cents,
       );
     }
+  });
+
+  it("plants the seeded property, visible to both partners and owned by Alex alone", () => {
+    // The plan's manual check for story 14.7, run through the repo instead of the CLI.
+    const { alex, sam } = linked();
+    const clock = fixedClockAt("2026-07-15");
+    const visible = (personId: string) =>
+      createUnitOfWork(db).read((repos) =>
+        repos.properties.listVisible(personViewer(personId as never, clock.now())),
+      );
+    const asAlex = visible(alex);
+    expect(asAlex.map((p) => p.name)).toEqual(["Kestrel Lane"]);
+    expect(visible(sam)).toEqual(asAlex);
+    const kestrel = asAlex[0];
+    expect(kestrel?.kind).toBe("investment");
+    expect(kestrel?.loanAccountId).not.toBeNull();
+    expect(kestrel?.weeklyRentCents).toBe(57_500);
+    // The owner shares come from the value account's rows, not the property's: Alex alone.
+    expect(
+      db
+        .prepare("SELECT o.person_id, o.share_bp FROM account_owner o WHERE o.account_id = ?")
+        .all(kestrel?.valueAccountId),
+    ).toEqual([{ person_id: alex, share_bp: 10000 }]);
+    // Every seeded rent, cost and loan split links to it.
+    expect(
+      db.prepare("SELECT count(*) AS n FROM split WHERE property_id = ?").get(kestrel?.id),
+    ).toEqual({ n: 57 });
   });
 
   it("leaves the household settings alone", () => {

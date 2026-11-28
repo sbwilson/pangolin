@@ -23,7 +23,7 @@ describe("institutions-and-accounts", () => {
   it("has institutions, and accounts of every cash type and only those", () => {
     expect(of("institution.created").length).toBe(ex["institutions-and-accounts.institutionCount"]);
     expect(new Set(accounts.map((a) => a.accountType))).toEqual(
-      new Set(["transaction", "savings", "offset", "credit_card", "home_loan"]),
+      new Set(["transaction", "savings", "offset", "credit_card", "home_loan", "property"]),
     );
     for (const a of accounts) {
       expect(a.institution).not.toBeNull();
@@ -61,7 +61,7 @@ describe("ledger-transactions", () => {
 
   it("makes a few hundred transactions over the 12 months before today", () => {
     expect(txns.length).toBeGreaterThanOrEqual(300);
-    expect(txns.length).toBeLessThanOrEqual(600);
+    expect(txns.length).toBeLessThanOrEqual(700);
     expect(ex["transfers-and-privacy.transactionCount"]).toBe(txns.length);
     for (const t of txns) {
       expect(t.postedOn >= "2025-07-16" && t.postedOn <= "2026-07-15").toBe(true);

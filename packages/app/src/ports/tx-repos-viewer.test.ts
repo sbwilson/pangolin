@@ -28,6 +28,7 @@ const SCOPED_REPOS = [
   "payAnchors",
   "forecastAssumptions",
   "loans",
+  "properties",
   "budgets",
   "recurringSeries",
   "goals",
@@ -74,6 +75,8 @@ const VIEWERLESS: Readonly<Record<string, string>> = {
   "AccountRepo.update": "the use case found the account with findVisible first",
   "AccountRepo.replaceOwners": "the use case found the account with findVisible first",
   "TransactionRepo.insert": "a new row; the use case checked the account with findVisible",
+  "PropertyRepo.insert":
+    "a new row; the use case checked the value and loan accounts with accounts.findVisible",
   "TransactionRepo.updateSplitAmount": "a write on a split the use case read through the viewer",
   "TransactionRepo.replaceSplits": "a write on splits the use case read through the viewer",
   "TransactionRepo.updateSplit": "a write on a split the use case read through the viewer",

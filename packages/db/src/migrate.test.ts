@@ -80,6 +80,7 @@ describe("committed migrations", () => {
       "0031_forecast_assumption",
       "0032_forecast_assumption_mortgage_terms",
       "0033_loan_tables",
+      "0034_property_table",
     ];
     expect(migrate(db, migrations)).toEqual({ applied: names, schemaVersion: migrations.length });
     expect(migrate(db, migrations)).toEqual({ applied: [], schemaVersion: migrations.length });

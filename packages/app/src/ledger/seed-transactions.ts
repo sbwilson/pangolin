@@ -11,6 +11,8 @@ export interface SeedSplitInput {
   readonly categoryId?: string | null | undefined;
   readonly beneficiary?: string | undefined;
   readonly tagIds?: readonly string[] | undefined;
+  /** The id of a property this split links to (story 14.7); null or omitted when unlinked. */
+  readonly propertyId?: string | null | undefined;
 }
 
 export interface SeedTransactionInput {
@@ -95,7 +97,7 @@ export function seedTransactions(
           categoryId: (split.categoryId ?? null) as Id<"Category"> | null,
           activityId: null,
           beneficiary,
-          propertyId: null,
+          propertyId: (split.propertyId ?? null) as Id<"Property"> | null,
           taxCategoryId: null,
           deductibleBp: null,
           memo: null,

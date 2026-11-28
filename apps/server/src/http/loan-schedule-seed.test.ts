@@ -152,14 +152,18 @@ const interestAuditRows = () =>
 describe("GET /api/accounts/:id/loan-schedule on the seeded world", () => {
   const id = () => accountIdByName("Fortnightly home loan");
 
-  it("seeds terms on exactly the tracer loan", () => {
-    // The plan's manual check: only the new loan carries terms; "Joint home loan" does not.
+  it("seeds terms on exactly the tracer loan and the investment loan", () => {
+    // The plan's manual check: only loans carry terms; "Joint home loan" does not. Story 14.7
+    // adds the second loan, in monthly cadence.
     const rows = db
       .prepare(
-        "SELECT a.name, t.repayment_cadence FROM loan_terms t JOIN account a ON a.id = t.account_id",
+        "SELECT a.name, t.repayment_cadence FROM loan_terms t JOIN account a ON a.id = t.account_id ORDER BY a.name",
       )
       .all();
-    expect(rows).toEqual([{ name: "Fortnightly home loan", repayment_cadence: "fortnightly" }]);
+    expect(rows).toEqual([
+      { name: "Fortnightly home loan", repayment_cadence: "fortnightly" },
+      { name: "Investment property loan", repayment_cadence: "monthly" },
+    ]);
   });
 
   it("answers the hand-computed schedule figures", async () => {
@@ -274,8 +278,10 @@ describe("GET /api/accounts/:id/loan-schedule on the seeded world", () => {
       db.prepare("SELECT count(*) AS n FROM audit_log WHERE entity = ?").get(entity) as {
         n: number;
       };
-    expect(count("loan_terms").n).toBe(1);
-    expect(count("loan_rate_change").n).toBe(2);
+    // One terms row per seeded loan (story 14.1's tracer, story 14.7's investment loan), and
+    // one rate change for the tracer plus one for the investment loan.
+    expect(count("loan_terms").n).toBe(2);
+    expect(count("loan_rate_change").n).toBe(3);
   });
 });
 

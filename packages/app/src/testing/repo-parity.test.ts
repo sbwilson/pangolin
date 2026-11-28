@@ -20,6 +20,7 @@ import { fixedClockAt, personViewer, setPrivacy, type Viewer } from "../index.ts
 import type {
   AccountRow,
   AllocationStageRow,
+  PropertyRow,
   RuleRow,
   SplitRow,
   TransactionRow,
@@ -2400,6 +2401,78 @@ function scenario(
     ]);
   }
 
+  // Property rows (story 14.7): visible only when both the value account and, when present,
+  // the loan account are — the most restrictive of the two (AD-22) — with the table's own
+  // id, kind and foreign-key refusals mirrored by both adapters.
+  const valShared = newId<"Account">();
+  const valPrivB = newId<"Account">();
+  const loanPrivA = newId<"Account">();
+  const propA = newId<"Property">();
+  const propB = newId<"Property">();
+  const propertyRow = (
+    id: Id<"Property">,
+    valueAccountId: Id<"Account">,
+    loanAccountId: Id<"Account"> | null,
+  ): PropertyRow => ({
+    id,
+    name: "Parity Flat",
+    place: null,
+    kind: "investment",
+    valueAccountId,
+    loanAccountId,
+    weeklyRentCents: null,
+    purchasePriceCents: null,
+    purchasedOn: null,
+    costBaseAdjustmentsCents: null,
+    createdAt: T,
+    updatedAt: T,
+  });
+  tx((r) => {
+    r.accounts.insert({ ...account(valShared, false), type: "property" }, [
+      { accountId: valShared, personId: a, shareBp: 5000, createdAt: T, updatedAt: T },
+      { accountId: valShared, personId: b, shareBp: 5000, createdAt: T, updatedAt: T },
+    ]);
+    r.accounts.insert({ ...account(valPrivB, true), type: "property" }, [
+      { accountId: valPrivB, personId: b, shareBp: 10000, createdAt: T, updatedAt: T },
+    ]);
+    r.accounts.insert({ ...account(loanPrivA, true), type: "home_loan" }, [
+      { accountId: loanPrivA, personId: a, shareBp: 10000, createdAt: T, updatedAt: T },
+    ]);
+  });
+  step("property.insert", (r) => r.properties.insert(propertyRow(propA, valShared, loanPrivA)));
+  step("property.insertOther", (r) => r.properties.insert(propertyRow(propB, valPrivB, null)));
+  step("property.insertUnknownValue", (r) =>
+    r.properties.insert(propertyRow(newId(), newId(), null)),
+  );
+  step("property.insertUnknownLoan", (r) =>
+    r.properties.insert(propertyRow(newId(), valShared, newId())),
+  );
+  step("property.insertBadKind", (r) =>
+    r.properties.insert({ ...propertyRow(newId(), valShared, null), kind: "house" as never }),
+  );
+  step("property.insertTwice", (r) =>
+    r.properties.insert(propertyRow(propA, valShared, loanPrivA)),
+  );
+  out["property.reads"] = tx((r) => [
+    r.properties.get(asA, propA),
+    r.properties.get(asA, propB),
+    r.properties.get(asB, propA),
+    r.properties.get(asB, propB)?.id,
+    r.properties.listVisible(asA).map((p) => p.id),
+    r.properties.listVisible(asB).map((p) => p.id),
+    r.properties.listVisible(system).map((p) => p.id),
+  ]);
+  out["property.missingViewer"] = tx((r) => [
+    throws(() => r.properties.get(undefined as never, propA)),
+    throws(() => r.properties.listVisible(undefined as never)),
+  ]);
+  softDeleteAccount(loanPrivA);
+  out["property.afterLoanDeleted"] = tx((r) => [
+    r.properties.get(asA, propA),
+    r.properties.listVisible(asA).map((p) => p.id),
+    r.properties.listVisible(system).map((p) => p.id),
+  ]);
+
   return out;
 }
 
@@ -2417,6 +2490,33 @@ describe("ledger and classification schema on SQLite", () => {
     expect(out["txn.sameExternalIdOtherAccount"]).toBe("ok");
     expect(out["txn.twoNullExternalIds"]).toBe("ok");
     expect(out["txn.reinsertDeleted"]).toBe("error:UNIQUE");
+    expect(out["property.insertUnknownValue"]).toBe("error:FOREIGN KEY");
+    expect(out["property.insertUnknownLoan"]).toBe("error:FOREIGN KEY");
+    expect(out["property.insertBadKind"]).toBe("error:CHECK");
+    expect(out["property.insertTwice"]).toBe("error:UNIQUE");
+    expect(out["property.missingViewer"]).toEqual(["TypeError", "TypeError"]);
+    // A is the only viewer of the property whose loan is A's private account, B sees only the
+    // property behind B's private value account, and the system sees both.
+    const propertyReads = out["property.reads"] as [
+      { id: string },
+      unknown,
+      unknown,
+      string | undefined,
+      string[],
+      string[],
+      string[],
+    ];
+    expect(propertyReads[0]).toBeDefined();
+    expect(propertyReads[1]).toBeUndefined();
+    expect(propertyReads[2]).toBeUndefined();
+    expect(propertyReads[3]).toBeDefined();
+    expect(propertyReads[4]).toHaveLength(1);
+    expect(propertyReads[5]).toHaveLength(1);
+    expect(propertyReads[6]).toHaveLength(2);
+    expect(propertyReads[0]?.id).toBe(propertyReads[4][0]);
+    expect(propertyReads[3]).toBe(propertyReads[5][0]);
+    // Deleting A's loan account hides A's property: the most restrictive scope, live-checked.
+    expect(out["property.afterLoanDeleted"]).toEqual([undefined, [], [propertyReads[3]]]);
     expect(out["reviewItem.unknownAccount"]).toBe("error:FOREIGN KEY");
     expect(out["reviewItem.knownAccount"]).toBe(true);
     expect(out["group.members.beforeDelete"]).toEqual([

@@ -43,6 +43,7 @@ export { payee } from "./payee.ts";
 export { payeeAlias } from "./payee-alias.ts";
 export { person } from "./person.ts";
 export { personPreference } from "./person-preference.ts";
+export { property } from "./property.ts";
 export { reEnrolmentLink } from "./re-enrolment-link.ts";
 export { recoveryBundle } from "./recovery-bundle.ts";
 export { recoveryCode } from "./recovery-code.ts";

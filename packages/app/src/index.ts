@@ -1018,6 +1018,8 @@ export type {
   PersonPreferenceRow,
   PersonRepo,
   PersonRow,
+  PropertyRepo,
+  PropertyRow,
   ReadRepos,
   RecoveryBundleRepo,
   RecoveryBundleRow,

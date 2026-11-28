@@ -148,7 +148,9 @@ function randomDay(window: Window, rng: Rng): PlainDate {
 
 export const ledgerTransactions: SeedModule = {
   name: "ledger-transactions",
-  dependsOn: ["institutions-and-accounts", "classification"],
+  // Story 14.7: the perf top-up leaves room for the investment property's rows, so that
+  // module's events must already be in this one's world.
+  dependsOn: ["institutions-and-accounts", "classification", "investment-property"],
   generate(world, rng) {
     const w = windowOf(world.today);
     const drafts: Draft[] = [];
@@ -481,7 +483,10 @@ export const ledgerTransactions: SeedModule = {
       const TOTAL_TARGET = 50_000;
       // The transfers-and-privacy module's rows: 92 before the monthly contributions, plus 48 (24 pairs).
       const TRANSFERS_AND_SURPRISES = 140;
-      const targetDrafts = TOTAL_TARGET - TRANSFERS_AND_SURPRISES;
+      // Story 14.7: a module that ran before this one (investment-property) already emitted its
+      // rent, cost and loan rows; the top-up leaves room for them so the profile stays exact.
+      const earlierTransactions = world.transactions.length;
+      const targetDrafts = TOTAL_TARGET - TRANSFERS_AND_SURPRISES - earlierTransactions;
       const topUpCount = targetDrafts - drafts.length;
 
       const allAccounts = [

@@ -580,7 +580,7 @@ describe("hidden names and transfer groups on SQLite", () => {
     expect(raw(id).name_hidden_by).toBe(a);
   });
 
-  it("refuses an owner-scoped activity on a shared split, and any property", () => {
+  it("refuses an owner-scoped activity on a shared split, and an unknown property", () => {
     const id = line(as(a), shared, -500);
     const sid = getTransaction(as(a), { id }).splits[0]?.id as string;
     const mine = createActivity(as(a), { name: "Mine", originAccountId: privateA }).id;
@@ -592,10 +592,31 @@ describe("hidden names and transfer groups on SQLite", () => {
     expect(() =>
       setSplits(as(a), { transactionId: id, splits: [{ amountCents: -500, activityId: mine }] }),
     ).toThrow(conflict);
+    // Story 14.7 lifted the blanket refusal: an unknown `propertyId` is still `Validation`…
     expect(() =>
       setSplits(as(a), { transactionId: id, splits: [{ amountCents: -500, propertyId: "P" }] }),
     ).toThrow(expect.objectContaining({ code: "Validation" }));
     expect(db.prepare("SELECT count(*) FROM audit_log").pluck().get()).toBe(audits);
+    // …and a real one the viewer can see now links.
+    const propId = sys.newId<"Property">();
+    sys.uow.transaction((tx) => {
+      tx.properties.insert({
+        id: propId,
+        name: "Flat",
+        place: null,
+        kind: "investment",
+        valueAccountId: shared,
+        loanAccountId: null,
+        weeklyRentCents: null,
+        purchasePriceCents: null,
+        purchasedOn: null,
+        costBaseAdjustmentsCents: null,
+        createdAt: "2026-09-27T00:00:00.000Z",
+        updatedAt: "2026-09-27T00:00:00.000Z",
+      });
+    });
+    setSplits(as(a), { transactionId: id, splits: [{ amountCents: -500, propertyId: propId }] });
+    expect(getTransaction(as(a), { id }).splits[0]?.propertyId).toBe(propId);
     const priv = line(as(a), privateA, -500);
     const psid = getTransaction(as(a), { id: priv }).splits[0]?.id as string;
     expect(

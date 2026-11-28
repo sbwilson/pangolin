@@ -1,3 +1,4 @@
+import type { Id } from "@pangolin/shared";
 import { formatInstant } from "@pangolin/shared/temporal";
 import { z } from "zod";
 import type { UseCaseContext } from "../context.ts";
@@ -71,7 +72,8 @@ function resolve<T>(
  * is `Validation`); in a public account it is `shared` unless given. A missing, deleted or
  * other-scope category, activity or tax category, an unknown split ID and a partner-private
  * transaction are `NotFound`; an owner-scoped activity on a public account is `Conflict` (AD-18),
- * and a non-null `propertyId` is `Validation` (nothing is written). Audited as one `update` of `transaction` with its `accountId`,
+ * and a non-null `propertyId` the viewer cannot see is `Validation` (story 14.7; nothing is
+ * written). Audited as one `update` of `transaction` with its `accountId`,
  * before and after snapshots carrying the splits, their sources and tag IDs. Returns the
  * transaction as `getTransaction` does, whose `remainingCents` is 0.
  */
@@ -93,9 +95,15 @@ export function setSplits(ctx: UseCaseContext, input: SetSplitsInput): LedgerTra
       if (seen.has(s.id)) throw fail("A split appears twice");
       seen.add(s.id);
     }
-    // Nothing exists to reference until the property epic (epic-loans-property) ships.
-    if (parsed.splits.some((s) => s.propertyId !== undefined && s.propertyId !== null)) {
-      throw new AppError("Validation", "A split cannot be linked to a property yet");
+    // Story 14.7 lifted the 2.16 hold: a link must point at a property the viewer can see,
+    // which the repo scopes to the most restrictive of its value and loan accounts (AD-22).
+    // An unknown or invisible id is `Validation`; the db foreign key guards behind it too.
+    for (const s of parsed.splits) {
+      if (s.propertyId !== undefined && s.propertyId !== null) {
+        if (tx.properties.get(ctx.viewer, s.propertyId as Id<"Property">) === undefined) {
+          throw fail("A split can only link a property the viewer can see");
+        }
+      }
     }
     if (before.amountCents !== 0 && parsed.splits.some((s) => s.amountCents === 0)) {
       throw fail("A split cannot be zero unless the transaction is");

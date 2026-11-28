@@ -61,6 +61,7 @@ import { createLlmProviderRepo } from "./repositories/llm-provider.ts";
 import { createLoansRepo } from "./repositories/loans.ts";
 import { createPayAnchorRepo } from "./repositories/pay-anchor.ts";
 import { createPersonPreferenceRepo } from "./repositories/person-preference.ts";
+import { createPropertiesRepo } from "./repositories/properties.ts";
 import { createRecurringSeriesRepo } from "./repositories/recurring-series.ts";
 import { createSuggestionRepo } from "./repositories/suggestion.ts";
 import { createReviewItemRepo } from "./review-item-repo.ts";
@@ -289,6 +290,7 @@ function txRepos(orm: Orm, scope: Scope): TxRepos {
     payAnchors: createPayAnchorRepo(orm, () => guard(scope)),
     forecastAssumptions: createForecastAssumptionRepo(orm, () => guard(scope)),
     loans: createLoansRepo(orm, () => guard(scope)),
+    properties: createPropertiesRepo(orm, () => guard(scope)),
     budgets: createBudgetRepo(orm, () => guard(scope)),
     recurringSeries: createRecurringSeriesRepo(orm, () => guard(scope)),
     goals: createGoalRepo(orm, () => guard(scope)),
@@ -457,6 +459,10 @@ export function createUnitOfWork(db: Db): UnitOfWork {
               findTerms: repos.loans.findTerms,
               listRateChanges: repos.loans.listRateChanges,
               listInterestEntries: repos.loans.listInterestEntries,
+            },
+            properties: {
+              get: repos.properties.get,
+              listVisible: repos.properties.listVisible,
             },
             budgets: {
               findById: repos.budgets.findById,
