@@ -91,13 +91,15 @@ export function buildSankeyGraph({
       if (row.cents <= 0) continue;
       const isUncat = row.id === null;
       const rawName = row.name ?? "Income source";
-      let name = isUncat ? "Uncategorised (In)" : rawName;
-      if (!isUncat && (expenseNames.has(name) || name === totalIncomeName)) {
-        name = `${name} (In)`;
-      }
+      // A group or category can carry both income and expense splits (e.g. an investment
+      // property's rent in and costs out share its group). ECharts keys the sankey's graph by
+      // node `id` when one is set, so the renamed node must drop it: two nodes sharing one
+      // category id crash the layout, and the card falls back to the table.
+      const disambiguated = !isUncat && (expenseNames.has(rawName) || rawName === totalIncomeName);
+      const name = isUncat ? "Uncategorised (In)" : disambiguated ? `${rawName} (In)` : rawName;
       addNode({
         name,
-        ...(row.id ? { id: row.id } : {}),
+        ...(row.id && !disambiguated ? { id: row.id } : {}),
         kind: isUncat ? "uncategorised" : "group",
         itemStyle: { color: isUncat ? getWarningColor() : "#22c55e" },
       });
@@ -180,18 +182,16 @@ export function buildSankeyGraph({
       }
     }
   } else if (level === "categories") {
-    // Categories mode
+    // Categories mode — same shared-id rule as groups mode above.
     for (const row of pnlCategory.income.rows) {
       if (row.cents <= 0) continue;
       const isUncat = row.id === null;
       const rawName = row.name ?? "Income category";
-      let name = isUncat ? "Uncategorised (In)" : rawName;
-      if (!isUncat && (expenseNames.has(name) || name === totalIncomeName)) {
-        name = `${name} (In)`;
-      }
+      const disambiguated = !isUncat && (expenseNames.has(rawName) || rawName === totalIncomeName);
+      const name = isUncat ? "Uncategorised (In)" : disambiguated ? `${rawName} (In)` : rawName;
       addNode({
         name,
-        ...(row.id ? { id: row.id } : {}),
+        ...(row.id && !disambiguated ? { id: row.id } : {}),
         kind: isUncat ? "uncategorised" : "category",
         itemStyle: { color: isUncat ? getWarningColor() : "#22c55e" },
       });
