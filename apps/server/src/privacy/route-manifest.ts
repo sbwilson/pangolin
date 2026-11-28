@@ -419,6 +419,11 @@ export const MANIFEST: readonly ManifestEntry[] = [
   }),
   read("/api/accounts"),
   write("POST", "/api/accounts"),
+  // Story 14.5: add a loan by hand. Creates a new account, like `POST /api/accounts` does —
+  // no existing id is named, so there is nothing to aim at a private entity. Owners must be
+  // active people summing to 10 000 bp (`requireKnownPeople` plus the share sum); no viewer
+  // rule applies, as this route never creates a private account.
+  write("POST", "/api/loans"),
   read("/api/accounts/:id", { params: { id: "account" } }),
   write("PATCH", "/api/accounts/:id", {
     params: { id: "account" },

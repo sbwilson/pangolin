@@ -35,7 +35,8 @@ const LoanRepaymentBars = lazy(() =>
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : "Something went wrong";
 
-const LOAN_TYPE_LABEL: Readonly<Record<string, string>> = {
+/** Loan type labels, shared with the "Add loan by hand" sheet (story 14.5). */
+export const LOAN_TYPE_LABEL: Readonly<Record<string, string>> = {
   principal_and_interest: "Principal & interest",
   interest_only: "Interest only",
   line_of_credit: "Line of credit",

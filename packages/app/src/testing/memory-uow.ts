@@ -4251,7 +4251,19 @@ export function memoryUnitOfWork(
     },
     failAudit: false,
     transaction<T>(fn: (tx: TxRepos) => T): T {
-      const working: MemoryState = {
+      // The rollback image for this level. The repositories below write straight through to
+      // `uow.state`, so a use case nested inside this transaction (the seed, and composite
+      // use cases like `loans.addLoanByHand`) sees the enclosing transaction's writes and its
+      // own failure rewinds only to this image — the savepoint semantics better-sqlite3 gives
+      // the real adapter (`packages/db/src/unit-of-work.ts`).
+      //
+      // The reference-typed fields (`settings`, `recoveryBundle`, `emails`, `enrolments`,
+      // `sessions`, `passwords`) are captured by shared reference, not copied: rollback
+      // rewinds them only because their repositories replace them wholesale (`state.x = …`)
+      // and never mutate them in place. Should a repository ever mutate one in place, the
+      // change would silently survive rollback here and diverge from SQLite — deep-copy the
+      // field like the collections do if that ever changes.
+      const snapshot: MemoryState = {
         settings: uow.state.settings,
         people: [...uow.state.people],
         preferences: [...uow.state.preferences],
@@ -4311,6 +4323,8 @@ export function memoryUnitOfWork(
         goalAdjustments: [...uow.state.goalAdjustments],
         planningSettings: [...uow.state.planningSettings],
       };
+      // The live state the repositories mutate; see the note on `snapshot`.
+      const working = uow.state;
       let active = true;
       const check = () => {
         if (!active) throw new Error("Repository used outside its transaction");
@@ -4382,65 +4396,11 @@ export function memoryUnitOfWork(
         },
       };
       try {
-        const result = fn(tx);
-        uow.state.settings = working.settings;
-        uow.state.people = working.people;
-        uow.state.preferences = working.preferences;
-        uow.state.audit = working.audit;
-        uow.state.jobs = working.jobs;
-        uow.state.reviewItems = working.reviewItems;
-        uow.state.accounts = working.accounts;
-        uow.state.accountOwners = working.accountOwners;
-        uow.state.transactions = working.transactions;
-        uow.state.splits = working.splits;
-        uow.state.institutions = working.institutions;
-        uow.state.balanceSnapshots = working.balanceSnapshots;
-        uow.state.transferGroups = working.transferGroups;
-        uow.state.categoryGroups = working.categoryGroups;
-        uow.state.categories = working.categories;
-        uow.state.taxCategories = working.taxCategories;
-        uow.state.tags = working.tags;
-        uow.state.splitTags = working.splitTags;
-        uow.state.activities = working.activities;
-        uow.state.payees = working.payees;
-        uow.state.payeeAliases = working.payeeAliases;
-        uow.state.rules = working.rules;
-        uow.state.deleted = working.deleted;
-        uow.state.origins = working.origins;
-        uow.state.backups = working.backups;
-        uow.state.backupVerifications = working.backupVerifications;
-        uow.state.importBatches = working.importBatches;
-        uow.state.importRows = working.importRows;
-        uow.state.attachments = working.attachments;
-        uow.state.importHandoffs = working.importHandoffs;
-        uow.state.recoveryBundle = working.recoveryBundle;
-        uow.state.users = working.users;
-        uow.state.setupLinks = working.setupLinks;
-        uow.state.loginAttempts = working.loginAttempts;
-        uow.state.enrolments = working.enrolments;
-        uow.state.recoveryCodes = working.recoveryCodes;
-        uow.state.reEnrolmentLinks = working.reEnrolmentLinks;
-        uow.state.sessions = working.sessions;
-        uow.state.passwords = working.passwords;
-        uow.state.llmProviders = working.llmProviders;
-        uow.state.llmPurposeAssignments = working.llmPurposeAssignments;
-        uow.state.suggestions = working.suggestions;
-        uow.state.payAnchors = working.payAnchors;
-        uow.state.forecastAssumptions = working.forecastAssumptions;
-        uow.state.forecastAssumptionMortgages = working.forecastAssumptionMortgages;
-        uow.state.loanTerms = working.loanTerms;
-        uow.state.loanRateChanges = working.loanRateChanges;
-        uow.state.loanInterestEntries = working.loanInterestEntries;
-        uow.state.budgets = working.budgets;
-        uow.state.recurringSeries = working.recurringSeries;
-        uow.state.goals = working.goals;
-        uow.state.stages = working.stages;
-        uow.state.goalRules = working.goalRules;
-        uow.state.goalAllocations = working.goalAllocations;
-        uow.state.goalDrawdowns = working.goalDrawdowns;
-        uow.state.goalAdjustments = working.goalAdjustments;
-        uow.state.planningSettings = working.planningSettings;
-        return result;
+        return fn(tx);
+      } catch (error) {
+        // Nothing this level (or a transaction nested in it) wrote survives.
+        Object.assign(uow.state, snapshot);
+        throw error;
       } finally {
         active = false;
       }

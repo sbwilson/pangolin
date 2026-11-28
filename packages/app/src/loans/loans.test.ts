@@ -13,6 +13,7 @@ import { systemViewer } from "../system-viewer.ts";
 import { manualClock, memoryContext } from "../testing/fixtures.ts";
 import type { MemoryUnitOfWork } from "../testing/memory-uow.ts";
 import { personViewer } from "../viewer.ts";
+import { type AddLoanByHandInput, addLoanByHand } from "./add-loan.ts";
 import {
   addLoanInterestEntry,
   deleteLoanInterestEntry,
@@ -1350,5 +1351,227 @@ describe("loanWhatIf (story 14.4)", () => {
       expect(() => loanWhatIf(ctx, body as never), JSON.stringify(body)).toThrow();
     }
     expect(uow.state.audit).toHaveLength(3); // only seedLoan's terms + two rate changes
+  });
+});
+
+// Story 14.5: `loans.addLoanByHand` — one save that makes the account, its terms and its
+// starting rate atomically. The three reused use cases stamp their own audit rows and the
+// composite adds none; every refusal — zod, owners, an unwalkable repayment — persists nothing.
+describe("addLoanByHand", () => {
+  const a = "person-a" as Id<"Person">;
+  const b = "person-b" as Id<"Person">;
+
+  /** The AC 2 loan: $400,000.00 @ 6%, 20 years, P&I $2,865.75 a month from the clock's today. */
+  function handTerms(over: Record<string, unknown> = {}): AddLoanByHandInput {
+    return {
+      name: "Home loan",
+      lender: "Hand Bank",
+      loanType: "principal_and_interest",
+      rate: "6",
+      termMonths: 240,
+      startOn: "2026-07-15",
+      borrowedCents: 40_000_000,
+      repaymentCents: 286_575,
+      repaymentCadence: "monthly",
+      owners: [{ personId: a, shareBp: 10_000 }],
+      ...over,
+    };
+  }
+
+  it("makes the account, its terms and its starting rate, each audited once", () => {
+    const { ctx, uow } = setup();
+    const id = addLoanByHand(ctx, handTerms());
+    const account = uow.state.accounts.find((row) => row.id === id);
+    expect(account).toMatchObject({
+      name: "Home loan",
+      type: "home_loan",
+      currency: "AUD",
+      isPrivate: false,
+    });
+    expect(uow.state.accountOwners.filter((row) => row.accountId === id)).toEqual([
+      {
+        accountId: id,
+        personId: a,
+        shareBp: 10_000,
+        createdAt: "2026-07-15T09:00:00.000Z",
+        updatedAt: "2026-07-15T09:00:00.000Z",
+      },
+    ]);
+    expect(uow.state.loanTerms).toEqual([
+      {
+        accountId: id,
+        lender: "Hand Bank",
+        loanType: "principal_and_interest",
+        borrowedCents: 40_000_000,
+        startOn: "2026-07-15",
+        termMonths: 240,
+        repaymentCents: 286_575,
+        repaymentCadence: "monthly",
+        comparisonRate: null,
+        yearlyExtraCapCents: null,
+        offsetAccountId: null,
+        createdAt: "2026-07-15T09:00:00.000Z",
+        updatedAt: "2026-07-15T09:00:00.000Z",
+      },
+    ]);
+    expect(uow.state.loanRateChanges).toEqual([
+      {
+        id: expect.any(String),
+        accountId: id,
+        effectiveFrom: "2026-07-15",
+        rate: "6",
+        createdAt: "2026-07-15T09:00:00.000Z",
+        updatedAt: "2026-07-15T09:00:00.000Z",
+      },
+    ]);
+    // Exactly the three reused use cases' audit rows — the composite adds none.
+    expect(uow.state.audit.map((row) => [row.entity, row.action, row.accountId])).toEqual([
+      ["account", "create", id],
+      ["loan_terms", "create", id],
+      ["loan_rate_change", "create", id],
+    ]);
+    expect(JSON.parse(uow.state.audit[0]?.after ?? "null")).toMatchObject({
+      id,
+      name: "Home loan",
+      owners: [{ accountId: id, personId: a, shareBp: 10_000 }],
+    });
+    expect(JSON.parse(uow.state.audit[1]?.after ?? "null")).toEqual(uow.state.loanTerms[0]);
+    expect(JSON.parse(uow.state.audit[2]?.after ?? "null")).toEqual(uow.state.loanRateChanges[0]);
+    // The detail answers the schedule its terms imply: a walk, 0% repaid at the start,
+    // the 20-year payoff a hand amortisation gives for $2,865.75 a month at 6%.
+    const facts = getLoanSchedule(ctx, id).schedule;
+    expect(facts).not.toBeNull();
+    expect(facts?.currentRate).toBe("6");
+    expect(facts?.repaidPercent).toBe(0);
+    expect(facts?.monthsToPayoff).toBeGreaterThan(230);
+    expect(facts?.monthsToPayoff).toBeLessThanOrEqual(240);
+  });
+
+  it("a past start owes less already: the walk-derived % repaid is above zero", () => {
+    const { ctx } = setup();
+    const id = addLoanByHand(ctx, handTerms({ startOn: "2025-07-15" }));
+    const facts = getLoanSchedule(ctx, id).schedule;
+    expect(facts).not.toBeNull();
+    expect(facts?.repaidPercent).toBeGreaterThan(0);
+    expect(facts?.stillOwedCents).toBeLessThan(40_000_000);
+    // With no ledger history, the projected line answers: today down to the payoff.
+    expect((facts?.chart.projected.length ?? 0) > 1).toBe(true);
+  });
+
+  it("a 50/50 split leaves two owner rows and the partner can open the loan", () => {
+    const { ctx, uow, clock } = setup();
+    const id = addLoanByHand(
+      ctx,
+      handTerms({
+        owners: [
+          { personId: a, shareBp: 5_000 },
+          { personId: b, shareBp: 5_000 },
+        ],
+      }),
+    );
+    expect(
+      uow.state.accountOwners
+        .filter((row) => row.accountId === id)
+        .map((row) => row.shareBp)
+        .sort((x, y) => x - y),
+    ).toEqual([5_000, 5_000]);
+    const viewerB = { ...ctx, viewer: personViewer(b, clock.now()) };
+    expect(getLoanSchedule(viewerB, id).schedule).not.toBeNull();
+  });
+
+  it("refuses terms the projection could never walk, persisting nothing", () => {
+    const { ctx, uow } = setup();
+    // $100.00 a month never reaches the $2,000.00 the first month's interest costs.
+    expectAppError(() => addLoanByHand(ctx, handTerms({ repaymentCents: 10_000 })), "Validation");
+    try {
+      addLoanByHand(ctx, handTerms({ repaymentCents: 10_000 }));
+    } catch (error) {
+      expect((error as AppError).message).toContain("first-month interest");
+    }
+    expect(uow.state.accounts).toHaveLength(4); // only the fixtures'
+    expect(uow.state.loanTerms).toHaveLength(0);
+    expect(uow.state.loanRateChanges).toHaveLength(0);
+    expect(uow.state.audit).toHaveLength(0);
+  });
+
+  it("refuses invalid money, rate and term before writing", () => {
+    const { ctx, uow } = setup();
+    const bodies: unknown[] = [
+      handTerms({ borrowedCents: 0 }),
+      handTerms({ borrowedCents: -1 }),
+      handTerms({ repaymentCents: 0 }),
+      handTerms({ rate: "abc" }),
+      handTerms({ rate: "-6" }),
+      handTerms({ rate: 6 }),
+      handTerms({ rate: "6e2" }),
+      handTerms({ termMonths: 0 }),
+      handTerms({ termMonths: 1201 }),
+      handTerms({ termMonths: 12.5 }),
+      handTerms({ startOn: "2026-13-45" }),
+      handTerms({ name: "" }),
+      handTerms({ lender: "" }),
+      handTerms({ loanType: "mortgage" }),
+      handTerms({ repaymentCadence: "daily" }),
+      handTerms({ currency: "USD" }),
+      handTerms({ isPrivate: true }),
+    ];
+    for (const body of bodies) {
+      expectAppError(() => addLoanByHand(ctx, body as never), "Validation");
+    }
+    expect(uow.state.accounts).toHaveLength(4);
+    expect(uow.state.loanTerms).toHaveLength(0);
+    expect(uow.state.loanRateChanges).toHaveLength(0);
+    expect(uow.state.audit).toHaveLength(0);
+  });
+
+  it("refuses bad owners — empty, an uneven split, a repeat, a stranger, a zero share", () => {
+    const { ctx, uow } = setup();
+    const stranger = "01JSTRANGER0000000000000" as never;
+    const bodies: unknown[] = [
+      handTerms({ owners: [] }),
+      handTerms({
+        owners: [
+          { personId: a, shareBp: 6_000 },
+          { personId: b, shareBp: 3_000 },
+        ],
+      }),
+      handTerms({
+        owners: [
+          { personId: a, shareBp: 5_000 },
+          { personId: a, shareBp: 5_000 },
+        ],
+      }),
+      handTerms({ owners: [{ personId: stranger, shareBp: 10_000 }] }),
+      handTerms({
+        owners: [
+          { personId: a, shareBp: 10_000 },
+          { personId: b, shareBp: 0 },
+        ],
+      }),
+    ];
+    for (const body of bodies) {
+      expectAppError(() => addLoanByHand(ctx, body as never), "Validation");
+    }
+    // The stranger dies inside the transaction too: no account survives the refusal.
+    expect(uow.state.accounts).toHaveLength(4);
+    expect(uow.state.accountOwners).toHaveLength(1); // only the fixtures' hidden loan owner
+    expect(uow.state.loanTerms).toHaveLength(0);
+    expect(uow.state.loanRateChanges).toHaveLength(0);
+    expect(uow.state.audit).toHaveLength(0);
+  });
+
+  it("a failed audit leaves no partial loan: the whole save is one transaction", () => {
+    const { ctx, uow } = setup();
+    uow.failAudit = true;
+    try {
+      expect(() => addLoanByHand(ctx, handTerms())).toThrow();
+    } finally {
+      uow.failAudit = false;
+    }
+    expect(uow.state.accounts).toHaveLength(4);
+    expect(uow.state.accountOwners).toHaveLength(1);
+    expect(uow.state.loanTerms).toHaveLength(0);
+    expect(uow.state.loanRateChanges).toHaveLength(0);
+    expect(uow.state.audit).toHaveLength(0);
   });
 });

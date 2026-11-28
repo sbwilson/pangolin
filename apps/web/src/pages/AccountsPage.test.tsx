@@ -7,7 +7,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api.ts";
@@ -24,6 +24,7 @@ vi.mock("../api.ts", async (importOriginal) => ({
   createAccount: vi.fn(),
   updateAccount: vi.fn(),
   setAccountPrivacy: vi.fn(),
+  addLoanByHand: vi.fn(),
 }));
 
 afterEach(cleanup);
@@ -112,6 +113,7 @@ function renderPage() {
       </SessionContext.Provider>
     </QueryClientProvider>,
   );
+  return router;
 }
 
 describe("AccountsPage", () => {
@@ -510,5 +512,106 @@ describe("AccountsPage", () => {
     expect(within(bare).queryByText(/repaid/)).toBeNull();
     // Non-loan rows never ask for a schedule.
     expect(api.fetchLoanSchedule).not.toHaveBeenCalledWith("a2");
+  });
+});
+
+// Story 14.5: the "Add loan by hand" sheet on the Accounts page. It sends the ten entered
+// facts in one call; on success the page refreshes and opens the loan's detail. Refusals —
+// the client's own (shares that miss 100%) and the server's (an unwalkable repayment) — show
+// in the sheet with their own words and keep it open.
+describe("AccountsPage: Add loan by hand", () => {
+  /** Fills the sheet with the AC 2 loan: $400,000.00 @ 6%, 20 years, $2,865.75 a month. */
+  async function fillLoan(user: ReturnType<typeof userEvent.setup>) {
+    const dialog = screen.getByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Name"), "Home loan");
+    await user.type(within(dialog).getByLabelText("Lender"), "Hand Bank");
+    fireEvent.change(within(dialog).getByLabelText("Start"), {
+      target: { value: "2026-09-15" },
+    });
+    await user.type(within(dialog).getByLabelText("Rate (%)"), "6");
+    await user.type(within(dialog).getByLabelText("Term (months)"), "240");
+    await user.type(within(dialog).getByLabelText("Balance at start"), "400000");
+    await user.type(within(dialog).getByLabelText("Repayment"), "2865.75");
+  }
+
+  it("opens from the header and adds the loan in one save, then opens its detail", async () => {
+    vi.mocked(api.listAccounts).mockResolvedValue([]);
+    vi.mocked(api.addLoanByHand).mockResolvedValue(
+      account({ id: "a9", name: "Home loan", type: "home_loan" }),
+    );
+    const user = userEvent.setup();
+    const router = renderPage();
+    await user.click(await screen.findByRole("button", { name: "Add loan by hand" }));
+    await fillLoan(user);
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Add loan" }));
+    await waitFor(() => expect(api.addLoanByHand).toHaveBeenCalledTimes(1));
+    expect(api.addLoanByHand).toHaveBeenCalledWith({
+      name: "Home loan",
+      lender: "Hand Bank",
+      loanType: "principal_and_interest",
+      rate: "6",
+      termMonths: 240,
+      startOn: "2026-09-15",
+      borrowedCents: 40_000_000,
+      repaymentCents: 286_575,
+      repaymentCadence: "monthly",
+      owners: [{ personId: "p-alex", shareBp: 10_000 }],
+    });
+    // The loan row refetches and the page lands on the detail.
+    await waitFor(() => expect(api.listAccounts).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/accounts/a9"));
+  });
+
+  it("sends a fortnightly repayment and a 50/50 split as entered", async () => {
+    vi.mocked(api.listAccounts).mockResolvedValue([]);
+    vi.mocked(api.addLoanByHand).mockResolvedValue(account({ id: "a9" }));
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Add loan by hand" }));
+    await fillLoan(user);
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("checkbox", { name: "Sam" }));
+    await user.selectOptions(within(dialog).getByLabelText("every"), "fortnightly");
+    await user.click(within(dialog).getByRole("button", { name: "Add loan" }));
+    await waitFor(() => expect(api.addLoanByHand).toHaveBeenCalledTimes(1));
+    const sent = vi.mocked(api.addLoanByHand).mock.calls[0]?.[0];
+    expect(sent?.repaymentCadence).toBe("fortnightly");
+    expect(sent?.owners).toEqual([
+      { personId: "p-alex", shareBp: 5_000 },
+      { personId: "p-sam", shareBp: 5_000 },
+    ]);
+  });
+
+  it("refuses shares that miss 100% before asking the server", async () => {
+    vi.mocked(api.listAccounts).mockResolvedValue([]);
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Add loan by hand" }));
+    await fillLoan(user);
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("checkbox", { name: "Sam" }));
+    fireEvent.change(within(dialog).getByLabelText("Alex share (%)"), {
+      target: { value: "60" },
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Add loan" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Owner shares must add up to 100%");
+    expect(api.addLoanByHand).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("shows the server's words when it refuses an unwalkable repayment", async () => {
+    vi.mocked(api.listAccounts).mockResolvedValue([]);
+    vi.mocked(api.addLoanByHand).mockRejectedValue(
+      new ApiError(400, "Validation", "The repayment never covers the first-month interest"),
+    );
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Add loan by hand" }));
+    await fillLoan(user);
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Add loan" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "The repayment never covers the first-month interest",
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
   });
 });

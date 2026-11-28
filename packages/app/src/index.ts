@@ -666,6 +666,11 @@ export {
   updateTransactionInput,
 } from "./ledger/update-transaction.ts";
 export {
+  type AddLoanByHandInput,
+  addLoanByHand,
+  addLoanByHandInput,
+} from "./loans/add-loan.ts";
+export {
   type AddLoanInterestEntryInput,
   addLoanInterestEntry,
   addLoanInterestEntryInput,

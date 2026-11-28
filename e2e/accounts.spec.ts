@@ -55,6 +55,17 @@ const freshness = (last: ApiAccount["lastImport"]) =>
 const shiftDay = (day: string, days: number) =>
   new Date(utcMs(day) + days * 86_400_000).toISOString().slice(0, 10);
 
+/** `day` plus calendar `months`, the day clamped to the month's length — Temporal's
+ * `PlainDate.add({ months })` behaviour, which is what the amortisation walk uses. */
+function addMonths(day: string, months: number): string {
+  const [y, m, d] = day.split("-").map(Number) as [number, number, number];
+  const total = y * 12 + (m - 1) + months;
+  const year = Math.floor(total / 12);
+  const month = (total % 12) + 1;
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return `${year}-${pad(month)}-${pad(Math.min(d, lastDay))}`;
+}
+
 test("the Accounts page groups each account, shows the Properties placeholder and stale captions", async ({
   page,
 }) => {
@@ -172,6 +183,9 @@ interface ApiLoanSchedule {
   schedule: {
     stillOwedCents: number;
     payoffDate: string;
+    currentRate: string;
+    repaidPercent: number;
+    monthsToPayoff: number;
     interestEntries?: { periodStart: string; interestCents: number; principalCents: number }[];
     chart: {
       actual: { date: string; balanceCents: number }[];
@@ -383,4 +397,62 @@ test("the what-if cards answer live on the seeded loan and persist nothing", asy
   const after = await facts();
   expect(after.schedule?.payoffDate).toBe(before.schedule?.payoffDate);
   expect(after.schedule?.stillOwedCents).toBe(before.schedule?.stillOwedCents);
+});
+
+// Story 14.5: "Add loan by hand" from the Accounts page header. The AC 2 loan — $400,000.00
+// at 6% over 20 years, $2,865.75 a month starting today — is typed in one sheet; the save
+// lands on the loan's detail with the tiles and schedule its terms imply, and back on
+// Accounts the Loans row carries the walk-derived "% repaid".
+test("adding a loan by hand lands on its detail and the Loans row shows it repaid", async ({
+  page,
+}) => {
+  await signInWithPassword(page, loadAccount());
+  await page.getByRole("link", { name: "Accounts", exact: true }).click();
+  await page.getByRole("button", { name: "Add loan by hand" }).click();
+  const sheet = page.getByRole("dialog");
+  await sheet.getByLabel("Name").fill("Hand-added home loan");
+  await sheet.getByLabel("Lender").fill("Hand Bank");
+  await sheet.getByLabel("Rate (%)").fill("6");
+  await sheet.getByLabel("Term (months)").fill("240");
+  await sheet.getByLabel("Start", { exact: true }).fill(localToday());
+  await sheet.getByLabel("Balance at start").fill("400000");
+  await sheet.getByLabel("Repayment").fill("2865.75");
+  await sheet.getByRole("button", { name: "Add loan" }).click();
+
+  // One save, then the detail opens itself.
+  await expect(page).toHaveURL((url) => /^\/accounts\/[^/]+$/.test(url.pathname));
+  const id = new URL(page.url()).pathname.split("/").pop() as string;
+
+  // The route behind the detail answers the walk: 6%, and $2,865.75 a month pays this off
+  // just inside the 240-month term. The walk books month 1 on its start day (month m falls on
+  // start + m−1 months), so today's balance is the hand figure: $400,000.00 less the $865.75
+  // of principal in the first repayment ($2,865.75 minus a month's interest, $2,000.00).
+  const facts = (await (
+    await page.request.get(`/api/accounts/${id}/loan-schedule`)
+  ).json()) as ApiLoanSchedule;
+  expect(facts.schedule, "the hand-entered terms walk").not.toBeNull();
+  expect(facts.schedule?.currentRate).toBe("6");
+  expect(facts.schedule?.stillOwedCents).toBe(39_913_425);
+  expect(facts.schedule?.repaidPercent).toBe(0);
+  // The payoff is pinned, not bounded: $2,865.75 a month amortises $400,000.00 at 6% to a
+  // zero balance in month 240, and row m falls on start + (m−1) months.
+  const payoff = addMonths(localToday(), 239);
+  expect(facts.schedule?.monthsToPayoff).toBe(240);
+  expect(facts.schedule?.payoffDate).toBe(payoff);
+
+  // The detail shows the loan by name with its progress line and tiles, the "Paid off"
+  // tile answering the month the walk ends on.
+  await expect(page.getByRole("heading", { name: "Hand-added home loan" })).toBeVisible();
+  await expect(page.getByText("0% repaid", { exact: true })).toBeVisible();
+  await expect(page.getByText("$399,134.25", { exact: true }).first()).toBeVisible();
+  const paidOffTile = page.getByText("Paid off", { exact: true }).locator("xpath=..");
+  await expect(paidOffTile.getByText(monthYear(payoff), { exact: true })).toBeVisible();
+
+  // Back on Accounts, the Loans row carries the "% repaid" caption for the new loan.
+  await page.getByRole("link", { name: "Accounts", exact: true }).click();
+  const row = page.getByRole("listitem").filter({
+    has: page.getByRole("link", { name: "Hand-added home loan", exact: true }),
+  });
+  await expect(row).toHaveCount(1);
+  await expect(row.getByText("0% repaid of $400,000.00")).toBeVisible();
 });

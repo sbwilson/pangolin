@@ -1496,6 +1496,150 @@ describe("/api/accounts", () => {
   });
 });
 
+// Story 14.5: POST /api/loans adds a home loan by hand — account, terms and starting rate in
+// one atomic save. The 201 answers the account so the web client can open its detail, every
+// refusal answers 400 `Validation` with nothing saved, and demo mode refuses with 409.
+describe("POST /api/loans", () => {
+  const alex = "01J0000000000000000000000A";
+  const json = { Origin: ORIGIN, "Content-Type": "application/json", Cookie: SESSION_COOKIE };
+
+  function seed(db: Db) {
+    addPerson(db);
+    const d = deps(db);
+    const sys: UseCaseContext = {
+      viewer: systemViewer("cli:test"),
+      clock: d.clock,
+      newId: d.newId,
+      uow: d.uow,
+    };
+    const sam = createPerson(sys, { displayName: "Sam", colour: "#000000" });
+    return { sam, d };
+  }
+
+  const send = (db: Db, method: string, path: string, body?: unknown, authn?: Authn) =>
+    createApp(deps(db, authn)).request(path, {
+      method,
+      headers: json,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+
+  /** The AC 2 loan: $400,000.00 @ 6%, 20 years, $2,865.75 a month. */
+  const handLoan = (over: Record<string, unknown> = {}) => ({
+    name: "Home loan",
+    lender: "Hand Bank",
+    loanType: "principal_and_interest",
+    rate: "6",
+    termMonths: 240,
+    startOn: "2026-09-15",
+    borrowedCents: 40_000_000,
+    repaymentCents: 286_575,
+    repaymentCadence: "monthly",
+    owners: [{ personId: alex, shareBp: 10_000 }],
+    ...over,
+  });
+
+  const counts = (db: Db) => ({
+    accounts: db.prepare("SELECT count(*) FROM account").pluck().get() as number,
+    terms: db.prepare("SELECT count(*) FROM loan_terms").pluck().get() as number,
+    rates: db.prepare("SELECT count(*) FROM loan_rate_change").pluck().get() as number,
+    audit: db.prepare("SELECT count(*) FROM audit_log").pluck().get() as number,
+  });
+
+  it("needs a session", async () => {
+    const db = openDb();
+    const res = await createApp(deps(db)).request("/api/loans", {
+      method: "POST",
+      headers: { Origin: ORIGIN, "Content-Type": "application/json" },
+      body: JSON.stringify(handLoan()),
+    });
+    expect(res.status).toBe(401);
+    expect(counts(db).accounts).toBe(0);
+  });
+
+  it("creates the loan and answers the account the detail page reads", async () => {
+    const db = openDb();
+    seed(db);
+    const before = counts(db);
+    const res = await send(db, "POST", "/api/loans", handLoan());
+    expect(res.status).toBe(201);
+    const { account } = (await res.json()) as {
+      account: { id: string; name: string; type: string; isPrivate: boolean };
+    };
+    expect(account).toMatchObject({ name: "Home loan", type: "home_loan", isPrivate: false });
+
+    // The detail's loan-schedule call answers the walk its terms imply.
+    const schedule = await send(db, "GET", `/api/accounts/${account.id}/loan-schedule`);
+    expect(schedule.status).toBe(200);
+    const body = (await schedule.json()) as {
+      accountId: string;
+      schedule: { currentRate: string; terms: { borrowedCents: number } } | null;
+    };
+    expect(body.accountId).toBe(account.id);
+    expect(body.schedule).not.toBeNull();
+    expect(body.schedule?.currentRate).toBe("6");
+    expect(body.schedule?.terms.borrowedCents).toBe(40_000_000);
+
+    expect(counts(db)).toEqual({
+      accounts: 1,
+      terms: 1,
+      rates: 1,
+      audit: before.audit + 3, // createAccount + setLoanTerms + addLoanRateChange, no more
+    });
+    const entities = db
+      .prepare("SELECT entity, action FROM audit_log WHERE account_id = ? ORDER BY rowid")
+      .all(account.id);
+    expect(entities).toEqual([
+      { entity: "account", action: "create" },
+      { entity: "loan_terms", action: "create" },
+      { entity: "loan_rate_change", action: "create" },
+    ]);
+  });
+
+  it("refuses terms the projection could never walk, saving nothing", async () => {
+    const db = openDb();
+    seed(db);
+    const before = counts(db);
+    // $100.00 a month never reaches the $2,000.00 the first month's interest costs.
+    const res = await send(db, "POST", "/api/loans", handLoan({ repaymentCents: 10_000 }));
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe("Validation");
+    expect(counts(db)).toEqual(before);
+  });
+
+  it("refuses an invalid body — money, rate, term, owners, unknown fields", async () => {
+    const db = openDb();
+    seed(db);
+    const before = counts(db);
+    const bodies: unknown[] = [
+      handLoan({ borrowedCents: 0 }),
+      handLoan({ repaymentCents: -5 }),
+      handLoan({ rate: 6 }),
+      handLoan({ rate: "6%" }),
+      handLoan({ termMonths: 1201 }),
+      handLoan({ startOn: "2026-13-45" }),
+      handLoan({ repaymentCadence: "daily" }),
+      handLoan({ owners: [] }),
+      handLoan({ owners: [{ personId: alex, shareBp: 9_000 }] }),
+      handLoan({ isPrivate: false }),
+    ];
+    for (const body of bodies) {
+      const res = await send(db, "POST", "/api/loans", body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe("Validation");
+    }
+    expect(counts(db)).toEqual(before);
+  });
+
+  it("is read-only in demo mode", async () => {
+    const db = openDb();
+    seed(db);
+    const before = counts(db);
+    const res = await send(db, "POST", "/api/loans", handLoan(), { kind: "demo" });
+    expect(res.status).toBe(409);
+    expect(counts(db)).toEqual(before);
+  });
+});
+
 describe("POST /api/accounts/leave-household", () => {
   const alex = "01J0000000000000000000000A";
   const json = { Origin: ORIGIN, "Content-Type": "application/json", Cookie: SESSION_COOKIE };

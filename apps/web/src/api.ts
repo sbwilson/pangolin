@@ -880,6 +880,30 @@ export async function createAccount(input: NewAccount): Promise<AccountView> {
   return account;
 }
 
+/**
+ * What "Add loan by hand" sends (story 14.5): the account facts, the terms and the starting
+ * rate in one save. `rate` is a decimal-string percent like `"6.42"`; the money fields are
+ * integer cents; the owner shape matches `NewAccount`'s.
+ */
+export interface LoanHandAdd {
+  readonly name: string;
+  readonly lender: string;
+  readonly loanType: string;
+  readonly rate: string;
+  readonly termMonths: number;
+  readonly startOn: string;
+  readonly borrowedCents: number;
+  readonly repaymentCents: number;
+  readonly repaymentCadence: string;
+  readonly owners: readonly { readonly personId: string; readonly shareBp: number }[];
+}
+
+/** Creates a home loan by hand; the server makes account, terms and first rate, or refuses. */
+export async function addLoanByHand(input: LoanHandAdd): Promise<AccountView> {
+  const { account } = await sendJson<{ account: AccountView }>("POST", "/api/loans", input);
+  return account;
+}
+
 /** Changes the details and owners of an account; an omitted field stays as it is. */
 export async function updateAccount(
   id: string,

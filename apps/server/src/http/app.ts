@@ -9,6 +9,7 @@ import {
   acceptHandoffItem,
   acceptRuleOfferItem,
   acceptSuggestionItem,
+  addLoanByHand,
   addLoanInterestEntry,
   adjustBudgetLimitFromReviewAction,
   adjustBufferForMismatchAction,
@@ -870,6 +871,13 @@ export function createApi(deps: ApiDeps) {
         entryId: c.req.param("entryId"),
       });
       return c.body(null, 204);
+    })
+    .post("/api/loans", async (c) => {
+      // Story 14.5: add a home loan by hand — the account, its terms and its starting rate
+      // in one atomic save; the use case answers Validation and writes nothing on refusal.
+      writable();
+      const id = addLoanByHand(ctx(c), await objectBody(c));
+      return c.json({ account: getAccount(ctx(c), { id }) }, 201);
     })
     .get("/api/accounts/:id/snapshots", (c) => {
       const snapshots = listBalanceSnapshots(ctx(c), { accountId: c.req.param("id") });

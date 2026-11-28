@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils.ts";
 import {
@@ -16,6 +16,7 @@ import { freshnessLabel, isStale } from "../lib/freshness.ts";
 import { formatCents } from "../lib/money.ts";
 import { useSignedIn } from "../session.tsx";
 import { AccountSheet } from "./AccountSheet.tsx";
+import { AddLoanSheet } from "./AddLoanSheet.tsx";
 import { LoanRepaid } from "./LoanSection.tsx";
 
 /** A small padlock for a private account (drawn inline: the CSP allows no image assets). */
@@ -125,6 +126,7 @@ function AccountRow({
 export function AccountsPage() {
   const { me } = useSignedIn();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const today = useMemo(() => localDay(new Date()), []);
   const accounts = useQuery({
     queryKey: ["accounts", "list"],
@@ -136,6 +138,7 @@ export function AccountsPage() {
     queryFn: fetchInstitutions,
   });
   const [sheet, setSheet] = useState<{ account: AccountView | null } | null>(null);
+  const [loanSheet, setLoanSheet] = useState(false);
   const institutionNames = useMemo(
     () => new Map((institutions.data ?? []).map((i) => [i.id, i.name])),
     [institutions.data],
@@ -152,9 +155,14 @@ export function AccountsPage() {
         <h2 id="accounts" className="m-0">
           Accounts
         </h2>
-        <Button type="button" variant="outline" onClick={() => setSheet({ account: null })}>
-          Add account
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button type="button" variant="outline" onClick={() => setLoanSheet(true)}>
+            Add loan by hand
+          </Button>
+          <Button type="button" variant="outline" onClick={() => setSheet({ account: null })}>
+            Add account
+          </Button>
+        </div>
       </header>
 
       {accounts.isPending ? <p>Loading…</p> : null}
@@ -219,6 +227,16 @@ export function AccountsPage() {
           onClose={() => setSheet(null)}
         />
       )}
+      {loanSheet ? (
+        <AddLoanSheet
+          me={me}
+          onAdded={(account) => {
+            refresh();
+            void navigate({ to: "/accounts/$id", params: { id: account.id } });
+          }}
+          onClose={() => setLoanSheet(false)}
+        />
+      ) : null}
     </section>
   );
 }
