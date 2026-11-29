@@ -18,6 +18,7 @@ import { AccountsPage } from "./AccountsPage.tsx";
 vi.mock("../api.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api.ts")>()),
   listAccounts: vi.fn(),
+  listPropertyCards: vi.fn(),
   fetchInstitutions: vi.fn(),
   fetchAccountBalance: vi.fn(),
   fetchLoanSchedule: vi.fn(),
@@ -32,6 +33,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(api.fetchInstitutions).mockResolvedValue([{ id: "i1", name: "Harbour Bank" }]);
   vi.mocked(api.fetchAccountBalance).mockResolvedValue(123_456);
+  vi.mocked(api.listPropertyCards).mockResolvedValue([]);
   // Loans default to "no terms yet": the "% repaid" caption only shows where terms exist.
   vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
     accountId: "a4",
@@ -118,7 +120,7 @@ function renderPage() {
 }
 
 describe("AccountsPage", () => {
-  it("groups the accounts, shows the Properties placeholder and the right balances", async () => {
+  it("groups the accounts, says quietly when there are no properties and shows the right balances", async () => {
     vi.mocked(api.listAccounts).mockResolvedValue([
       account(),
       account({ id: "a2", name: "Rainy day", type: "savings" }),
@@ -140,13 +142,90 @@ describe("AccountsPage", () => {
       const group = heading.closest("section") as HTMLElement;
       expect(within(group).getByRole("link", { name })).toBeTruthy();
     }
-    expect(screen.getByRole("heading", { name: "Properties" })).toBeTruthy();
+    // Story 14.9: no properties is a quiet line, not a card with an affordance.
+    expect(screen.getByTestId("properties-empty")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: /^Properties/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Add property/i })).toBeNull();
+    expect(screen.queryByRole("link", { name: /property/i })).toBeNull();
     // Only the cash types have a balance, and the web shows the server's figure as is.
     expect(api.fetchAccountBalance).toHaveBeenCalledTimes(4);
     const shares = screen.getByRole("link", { name: "Shares" }).closest("li") as HTMLElement;
     expect(within(shares).queryByText("$1,234.56")).toBeNull();
     const everyday = screen.getByRole("link", { name: "Joint everyday" }).closest("li");
     expect(await within(everyday as HTMLElement).findByText("$1,234.56")).toBeTruthy();
+  });
+
+  it("lists one row per property with its card figures and links", async () => {
+    vi.mocked(api.listAccounts).mockResolvedValue([
+      account({ id: "prop-1", name: "Investment property", type: "property", owners: both }),
+    ]);
+    vi.mocked(api.listPropertyCards).mockResolvedValue([
+      {
+        property: {
+          id: "property-1",
+          name: "Investment property",
+          place: "Newcastle NSW",
+          kind: "investment",
+          weeklyRentCents: 57_500,
+          valueAccountId: "prop-1",
+          loanAccountId: "loan-1",
+        },
+        valueCents: 86_157_500,
+        valueAsOfMonth: "2026-07",
+        loanName: "Investment property loan",
+        monthlyRentCents: 250_000,
+        netCashCents: -799_986,
+        netCashMonths: 3,
+        viewerShareBp: 6000,
+      },
+    ]);
+    renderPage();
+    const row = await screen.findByTestId("property-row");
+    expect(within(row).getByText(/Investment property · Newcastle NSW/)).toBeTruthy();
+    expect(within(row).getByText("$861,575")).toBeTruthy();
+    expect(within(row).getByText("Jul 2026")).toBeTruthy();
+    expect(within(row).getByText("$2,500.00")).toBeTruthy();
+    expect(within(row).getByText("-$2,666.62")).toBeTruthy(); // net cash / months elapsed
+    expect(
+      within(row).getByRole("link", { name: "Investment property loan" }).getAttribute("href"),
+    ).toBe("/accounts/loan-1");
+    expect(
+      within(row).getByRole("link", { name: "Open Investment property" }).getAttribute("href"),
+    ).toBe("/accounts/prop-1");
+    // The property account never joins the type groups (the card owns it).
+    expect(screen.queryByRole("heading", { name: /Other/ })).toBeNull();
+  });
+
+  it("shows an unvalued property card without figures", async () => {
+    vi.mocked(api.listAccounts).mockResolvedValue([
+      account({ id: "prop-1", name: "Investment property", type: "property" }),
+    ]);
+    vi.mocked(api.listPropertyCards).mockResolvedValue([
+      {
+        property: {
+          id: "property-1",
+          name: "Holiday flat",
+          place: null,
+          kind: "home",
+          weeklyRentCents: null,
+          valueAccountId: "prop-1",
+          loanAccountId: null,
+        },
+        valueCents: null,
+        valueAsOfMonth: null,
+        loanName: null,
+        monthlyRentCents: null,
+        netCashCents: null,
+        netCashMonths: 0,
+        viewerShareBp: null,
+      },
+    ]);
+    renderPage();
+    const row = await screen.findByTestId("property-row");
+    expect(within(row).getByText(/Home/)).toBeTruthy();
+    expect(within(row).getAllByText("—")).toHaveLength(3);
+    expect(within(row).getByText("no valuation")).toBeTruthy();
+    expect(within(row).getByText("No loan")).toBeTruthy();
   });
 
   it("marks a stale account in the warning colour and a private one with a lock", async () => {

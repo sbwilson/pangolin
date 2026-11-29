@@ -14,6 +14,8 @@ import {
   type AccountView,
   addLoanInterestEntry,
   deleteLoanInterestEntry,
+  fetchAccount,
+  fetchAccountProperty,
   fetchLoanSchedule,
   type LoanInterestEntryView,
   type LoanWhatIfScenario,
@@ -21,8 +23,10 @@ import {
 } from "../api.ts";
 import { LoanOffsetCard } from "../components/LoanOffsetCard.tsx";
 import { LoanWhatIfCard, type WhatIfValues } from "../components/LoanWhatIfCard.tsx";
+import { OwnershipCard } from "../components/OwnershipCard.tsx";
 import { useLoanWhatIf } from "../hooks/useLoanWhatIf.ts";
-import { formatCents, parseCents } from "../lib/money.ts";
+import { formatCents, formatWholeDollars, parseCents } from "../lib/money.ts";
+import { fyLabel, monthsInFy } from "./PropertySection.tsx";
 
 // echarts only loads when the balance and repayment cards actually render: it stays out of the
 // entry graph and off the account page's critical path, as the net-worth trend does.
@@ -164,18 +168,23 @@ export function LoanSection({
     : schedule.data.pendingRateChangeProposals;
   if (facts === null) {
     return (
-      <section
-        aria-labelledby="loan-terms"
-        className="mt-4 rounded-xl border bg-background px-4 py-3"
-      >
-        <h3 id="loan-terms" className="m-0">
-          Loan schedule
-        </h3>
-        <PendingRateChangeLine count={pendingRateChangeProposals} />
-        <p className="m-0 mt-1 text-sm text-muted-foreground">
-          Add the loan’s rate and term to see the schedule
-        </p>
-      </section>
+      <>
+        <section
+          aria-labelledby="loan-terms"
+          className="mt-4 rounded-xl border bg-background px-4 py-3"
+        >
+          <h3 id="loan-terms" className="m-0">
+            Loan schedule
+          </h3>
+          <PendingRateChangeLine count={pendingRateChangeProposals} />
+          <p className="m-0 mt-1 text-sm text-muted-foreground">
+            Add the loan’s rate and term to see the schedule
+          </p>
+        </section>
+        {/* Story 14.9: a property's loan gets the behind-it card and its ownership editor,
+            even while terms-free; a loan with no property behind it shows neither. */}
+        <PropertyBehindCard account={account} me={me} today={today} />
+      </>
     );
   }
   const { terms } = facts;
@@ -285,6 +294,9 @@ export function LoanSection({
         )}
       </div>
       <InterestEntries accountId={account.id} entries={facts.interestEntries ?? []} />
+      {/* Story 14.9: the property this loan funds, and the loan's own ownership editor —
+          both only when a property is linked; a plain loan shows neither. */}
+      <PropertyBehindCard account={account} me={me} today={today} />
     </section>
   );
 }
@@ -448,7 +460,120 @@ function InterestEntries({
   );
 }
 
-/** The Accounts list's "% repaid" caption: shown only for loans whose terms exist. */
+/**
+ * Story 14.9: the pair that a property's loan gets — "The property behind it" and the
+ * loan's ownership editor. A loan with no property behind it shows neither. The figures
+ * ride the same `{linked:true, role:"loan"}` view the Property detail uses; the card links
+ * to Property detail through the value account.
+ */
+function PropertyBehindCard({
+  account,
+  me,
+  today,
+}: {
+  account: AccountView;
+  me: Me;
+  today: string;
+}) {
+  const property = useQuery({
+    queryKey: ["accounts", "property", account.id],
+    queryFn: () => fetchAccountProperty(account.id),
+    retry: false,
+  });
+  const data = property.data;
+  const valueAccountId = data?.linked === true ? data.property.valueAccountId : null;
+  const owners = useQuery({
+    queryKey: ["accounts", "one", valueAccountId ?? ""],
+    queryFn: () => fetchAccount(valueAccountId as string),
+    enabled: valueAccountId !== null,
+    retry: false,
+  });
+  if (data === undefined || !data.linked || data.role !== "loan") return null;
+  const { figures, property: summary } = data;
+  const fyName = fyLabel(today);
+  const fy = figures.fys.find((f) => f.fy === fyName) ?? null;
+  const fyMonths = fy === null ? 0 : monthsInFy(figures.months, fy.fy);
+  const gearingLabel =
+    figures.gearing === null
+      ? null
+      : figures.gearing.label === "negative"
+        ? "Negatively geared"
+        : figures.gearing.label === "positive"
+          ? "Positively geared"
+          : "Breaks even";
+  return (
+    <>
+      <div className="mt-4 border-t border-border pt-3" data-testid="property-behind-card">
+        <h4 className="m-0 text-sm font-semibold text-foreground">The property behind it</h4>
+        <p className="m-0 mt-1 text-sm">
+          <Link
+            to="/accounts/$id"
+            params={{ id: summary.valueAccountId }}
+            className="font-medium text-foreground underline-offset-2 hover:underline"
+          >
+            {summary.name}
+          </Link>
+          {summary.place === null ? "" : ` · ${summary.place}`}
+        </p>
+        <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-sm tabular-nums">
+          <span>
+            <span className="text-xs text-muted-foreground">Value </span>
+            {figures.valuation === null ? "—" : formatWholeDollars(figures.valuation.cents)}
+            {figures.valuation === null
+              ? ""
+              : ` · ${figures.valuation.asOfMonth.slice(0, 4)}-${figures.valuation.asOfMonth.slice(5, 7)}`}
+          </span>
+          <span>
+            <span className="text-xs text-muted-foreground">Net cash {fyName} </span>
+            {fy?.netCashCents === null || fy === null ? "—" : formatCents(fy.netCashCents)}
+            {fy === null || fy.netCashCents === null || fyMonths === 0
+              ? ""
+              : ` · ${formatCents(Math.round(fy.netCashCents / fyMonths))} a month`}
+          </span>
+          {gearingLabel === null ? null : (
+            <span>
+              <span className="text-xs text-muted-foreground">Gearing </span>
+              {gearingLabel}
+            </span>
+          )}
+        </div>
+        {owners.data === undefined ? null : (
+          <p className="m-0 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            {owners.data.owners.map((owner) => (
+              <span key={owner.personId} className="inline-flex items-center gap-1.5 tabular-nums">
+                <span
+                  aria-hidden="true"
+                  className="inline-block size-2 rounded-full"
+                  style={{
+                    backgroundColor:
+                      owner.personId === me.personId ? me.colour || "currentColor" : "currentColor",
+                  }}
+                />
+                {owner.personId === me.personId
+                  ? me.displayName
+                  : me.partner !== null && owner.personId === me.partner.personId
+                    ? me.partner.displayName
+                    : "Owner"}{" "}
+                {owner.shareBp / 100}%
+              </span>
+            ))}
+          </p>
+        )}
+        <p className="m-0 mt-2 text-sm">
+          <Link
+            to="/accounts/$id"
+            params={{ id: summary.valueAccountId }}
+            className="font-semibold text-primary underline"
+          >
+            View property →
+          </Link>
+        </p>
+      </div>
+      <OwnershipCard account={account} me={me} title="Who owns this loan" />
+    </>
+  );
+}
+
 export function LoanRepaid({ account }: { account: AccountView }) {
   const schedule = useQuery({
     queryKey: ["accounts", "loan-schedule", account.id],

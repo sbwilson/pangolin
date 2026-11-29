@@ -440,6 +440,13 @@ export const MANIFEST: readonly ManifestEntry[] = [
   }),
   read("/api/accounts/:id/balance", { params: { id: "account" } }),
   read("/api/accounts/:id/loan-schedule", { params: { id: "account" } }),
+  // Story 14.9: the property behind an account is two-tiered — the route first checks the
+  // requested account is visible (a ghost or hidden account answers the same 404 as an id
+  // that never existed, like every other account-keyed read), and a visible account whose
+  // property is hidden from the viewer by AD-22 answers 200 `{ linked: false }`.
+  // `/api/properties` lists only what the viewer can see.
+  read("/api/accounts/:id/property", { params: { id: "account" } }),
+  read("/api/properties"),
   // Story 14.2: entering and removing a statement period. Both are guarded by the loan
   // account, which the suite aims at A's private accounts; the entry id reads as absent on
   // any account B can see, so it is not an aim point of its own.

@@ -132,6 +132,7 @@ import {
   listPayAnchors,
   listPayeeAliases,
   listPayees,
+  listPropertyCards,
   listRecurringSeries,
   listReviewCards,
   listStages,
@@ -148,6 +149,7 @@ import {
   type ProfitAndLossInput,
   parseTransactionQuery,
   profitAndLoss,
+  propertyForAccount,
   proposeDrawdown,
   type ReadinessOutput,
   type RecordBalanceSnapshotInput,
@@ -885,6 +887,21 @@ export function createApi(deps: ApiDeps) {
       writable();
       const id = addLoanByHand(ctx(c), await objectBody(c));
       return c.json({ account: getAccount(ctx(c), { id }) }, 201);
+    })
+    .get("/api/accounts/:id/property", (c) => {
+      // Story 14.9, two tiers: first the account itself, exactly as the sibling
+      // account-keyed reads — a ghost or hidden account answers the standard 404,
+      // byte-identical to an id that never existed (no existence leak). Then the
+      // property behind the visible account (`role: "value"` or `role: "loan"`): one
+      // with none visible — unlinked, or hidden from this viewer by AD-22 — answers
+      // 200 `{ linked: false }`.
+      const context = ctx(c);
+      getAccount(context, { id: c.req.param("id") });
+      return c.json(propertyForAccount(context, c.req.param("id")), 200);
+    })
+    .get("/api/properties", (c) => {
+      // Story 14.9: the Accounts page's Properties card rows, one per visible property.
+      return c.json({ cards: listPropertyCards(ctx(c)) }, 200);
     })
     .get("/api/accounts/:id/snapshots", (c) => {
       const snapshots = listBalanceSnapshots(ctx(c), { accountId: c.req.param("id") });

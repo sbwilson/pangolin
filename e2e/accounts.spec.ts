@@ -66,7 +66,7 @@ function addMonths(day: string, months: number): string {
   return `${year}-${pad(month)}-${pad(Math.min(d, lastDay))}`;
 }
 
-test("the Accounts page groups each account, shows the Properties placeholder and stale captions", async ({
+test("the Accounts page groups each account, shows the Properties card and stale captions", async ({
   page,
 }) => {
   await signInWithPassword(page, loadAccount());
@@ -77,7 +77,22 @@ test("the Accounts page groups each account, shows the Properties placeholder an
 
   await page.getByRole("link", { name: "Accounts" }).click();
   await expect(page).toHaveURL((url) => url.pathname === "/accounts");
-  await expect(page.getByRole("heading", { name: "Properties" })).toBeVisible();
+  // Story 14.9: the placeholder is gone — the card lists the properties the API returns.
+  const propsRes = await page.request.get("/api/properties");
+  expect(propsRes.status()).toBe(200);
+  const cards = (
+    (await propsRes.json()) as {
+      cards: { property: { name: string; valueAccountId: string } }[];
+    }
+  ).cards;
+  if (cards.length === 0) {
+    await expect(page.getByTestId("properties-empty")).toBeVisible();
+  } else {
+    await expect(page.getByRole("heading", { name: `Properties · ${cards.length}` })).toBeVisible();
+    for (const card of cards) {
+      await expect(page.getByRole("link", { name: card.property.name }).first()).toBeVisible();
+    }
+  }
 
   for (const [label, types] of Object.entries(GROUPS)) {
     const inGroup = accounts.filter((a) => types.includes(a.type));

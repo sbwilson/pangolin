@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
+  createRoute,
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
@@ -21,12 +22,16 @@ vi.mock("../api.ts", async (importOriginal) => ({
   fetchLoanWhatIf: vi.fn(),
   fetchAccount: vi.fn(),
   fetchAccountBalance: vi.fn(),
+  fetchAccountProperty: vi.fn(),
   fetchInstitutions: vi.fn(),
+  updateAccount: vi.fn(),
 }));
 
 afterEach(cleanup);
 beforeEach(() => {
   vi.resetAllMocks();
+  // Story 14.9: the loan reads as unlinked unless a test says otherwise.
+  vi.mocked(api.fetchAccountProperty).mockResolvedValue({ linked: false });
 });
 
 const me: Me = {
@@ -639,5 +644,120 @@ describe("LoanSection pending rate-change line", () => {
     });
     renderWithRouter();
     expect(await screen.findByText("2 rate changes from AI wait in Needs review.")).toBeTruthy();
+  });
+});
+
+// Story 14.9: the property behind the loan, and the loan's own ownership editor.
+describe("LoanSection property behind it (14.9)", () => {
+  const propertyAccountView: AccountView = {
+    ...account,
+    id: "prop-1",
+    name: "Investment property",
+    type: "property",
+  };
+  const loanSide = {
+    linked: true as const,
+    role: "loan" as const,
+    property: {
+      id: "property-1",
+      name: "Investment property",
+      place: "Newcastle NSW",
+      kind: "investment" as const,
+      weeklyRentCents: 57_500,
+      valueAccountId: "prop-1",
+      loanAccountId: "loan-1",
+    },
+    figures: {
+      valuation: { cents: 86_157_500, asOfMonth: "2026-07" },
+      loanBalanceCents: 53_258_706,
+      equityCents: 32_898_794,
+      lvrPermille: 618,
+      months: [
+        {
+          month: "2026-07",
+          rentCents: 250_000,
+          costsCents: 116_662,
+          costsByCategory: [],
+          enteredInterestCents: null,
+          netCashCents: null,
+          principalCents: 381_171,
+        },
+      ],
+      fys: [
+        {
+          fy: "FY2027",
+          rentCents: 250_000,
+          costsCents: 116_662,
+          enteredInterestCents: null,
+          netCashCents: null,
+          principalCents: 381_171,
+          monthsWithoutInterest: ["2026-07"],
+        },
+      ],
+      gearing: { label: "negative" as const, netCashCents: -799_986 },
+    },
+    viewerShareBp: 5000,
+  };
+
+  function renderWithRouter() {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const rootRoute = createRootRoute({
+      component: () => (
+        <QueryClientProvider client={client}>
+          <LoanSection account={account} me={me} today="2026-07-15" />
+        </QueryClientProvider>
+      ),
+    });
+    const detailRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/accounts/$id",
+      component: () => null,
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([detailRoute]),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      isServer: false,
+      origin: "http://localhost",
+    });
+    return render(<RouterProvider router={router} />);
+  }
+
+  it("shows the property card with its value, gearing and a way across", async () => {
+    vi.mocked(api.fetchAccountProperty).mockResolvedValue(loanSide);
+    vi.mocked(api.fetchAccount).mockResolvedValue(propertyAccountView);
+    renderWithRouter();
+    const card = await screen.findByTestId("property-behind-card");
+    expect(card.textContent).toContain("Investment property");
+    expect(card.textContent).toContain("Newcastle NSW");
+    expect(card.textContent).toContain("$861,575");
+    expect(card.textContent).toContain("Negatively geared");
+    expect(within(card).getByRole("link", { name: "View property →" }).getAttribute("href")).toBe(
+      "/accounts/prop-1",
+    );
+    expect(await screen.findByTestId("ownership-card")).toBeTruthy();
+    expect(api.fetchAccountProperty).toHaveBeenCalledWith("loan-1");
+  });
+
+  it("stays absent when the loan has no property — behind card and ownership alike", async () => {
+    renderWithRouter();
+    await vi.waitFor(() => expect(api.fetchAccountProperty).toHaveBeenCalledWith("loan-1"));
+    expect(screen.queryByTestId("property-behind-card")).toBeNull();
+    expect(screen.queryByTestId("ownership-card")).toBeNull();
+  });
+
+  it("edits the loan's owners through updateAccount", async () => {
+    vi.mocked(api.fetchAccountProperty).mockResolvedValue(loanSide);
+    vi.mocked(api.fetchAccount).mockResolvedValue(propertyAccountView);
+    vi.mocked(api.updateAccount).mockResolvedValue(account);
+    renderWithRouter();
+    const card = await screen.findByTestId("ownership-card");
+    expect(within(card).getByText("Who owns this loan")).toBeTruthy();
+    await userEvent.click(within(card).getByRole("button", { name: "All to you" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() =>
+      expect(api.updateAccount).toHaveBeenCalledWith("loan-1", {
+        owners: [{ personId: "p-alex", shareBp: 10000 }],
+      }),
+    );
   });
 });

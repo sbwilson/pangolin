@@ -784,6 +784,52 @@ test.describe("WCAG 2.2 AA accessibility audit", () => {
       }
     });
 
+    // Story 14.9: Property detail, opened through the property list rather than data.accounts.
+    test(`/accounts/:id (property) in ${mode} mode passes WCAG 2.2 AA audit`, async ({
+      browser,
+      cspViolations,
+    }) => {
+      const storageState = await alexSession(browser);
+      const context = await browser.newContext({
+        colorScheme: mode,
+        ...(storageState ? { storageState } : {}),
+      });
+      try {
+        await watchCsp(context, cspViolations);
+        await context.addInitScript(
+          ({ m }: { m: string }) => {
+            try {
+              localStorage.setItem("pangolin_mode", m);
+            } catch {}
+          },
+          { m: mode },
+        );
+        const page = await context.newPage();
+        const res = await page.request.get("/api/properties");
+        expect(res.status()).toBe(200);
+        const cards = (
+          (await res.json()) as {
+            cards: { property: { valueAccountId: string } }[];
+          }
+        ).cards;
+        expect(cards.length).toBeGreaterThan(0);
+
+        await page.goto(`/accounts/${cards[0]!.property.valueAccountId}`);
+        await page.waitForLoadState("domcontentloaded");
+        await expect(page.getByTestId("property-detail")).toBeVisible();
+
+        await setMode(page, mode);
+
+        const violations = await auditPage(page);
+        expect(
+          violations,
+          `Violations on Property detail (${mode}): ${JSON.stringify(violations, null, 2)}`,
+        ).toEqual([]);
+      } finally {
+        await context.close();
+      }
+    });
+
     test(`/settings in ${mode} mode passes WCAG 2.2 AA audit`, async ({
       browser,
       cspViolations,
@@ -967,6 +1013,50 @@ test.describe("WCAG 1.4.10 320 px reflow audit", () => {
       }
     });
   }
+
+  // Story 14.9: Property detail is dynamic, so its id comes from the API, not the table.
+  test(`/accounts/:id (property) at 320 px width reflows with zero horizontal scroll and passes WCAG 2.2 AA audit`, async ({
+    browser,
+    cspViolations,
+  }) => {
+    const storageState = await alexSession(browser);
+    const context = await browser.newContext({
+      viewport: { width: 320, height: 800 },
+      ...(storageState ? { storageState } : {}),
+    });
+    try {
+      await watchCsp(context, cspViolations);
+      const page = await context.newPage();
+      const res = await page.request.get("/api/properties");
+      expect(res.status()).toBe(200);
+      const cards = (
+        (await res.json()) as {
+          cards: { property: { valueAccountId: string } }[];
+        }
+      ).cards;
+      expect(cards.length).toBeGreaterThan(0);
+      await page.goto(`/accounts/${cards[0]!.property.valueAccountId}`);
+      await page.waitForLoadState("domcontentloaded");
+      await expect(page.getByTestId("property-detail")).toBeVisible();
+
+      const overflow = await page.evaluate(() => ({
+        scrollWidth: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
+        clientWidth: document.documentElement.clientWidth,
+      }));
+      expect(
+        overflow.scrollWidth,
+        `Horizontal scroll overflow on Property detail at 320 px (scrollWidth: ${overflow.scrollWidth}, clientWidth: ${overflow.clientWidth})`,
+      ).toBeLessThanOrEqual(overflow.clientWidth);
+
+      const violations = await auditPage(page);
+      expect(
+        violations,
+        `Violations on Property detail at 320 px reflow: ${JSON.stringify(violations, null, 2)}`,
+      ).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
 });
 
 test.describe("375 px phone responsive audit", () => {

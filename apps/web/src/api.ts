@@ -1100,6 +1100,127 @@ export async function fetchLoanWhatIf(
   );
 }
 
+// — Story 14.9: the Properties card and the Property detail. The figure types mirror
+// `properties/figures.ts` field for field; this client never recomputes one.
+
+/** The valuation snapshot the figures read: its cents and the month it is dated in. */
+export interface PropertyValuationView {
+  readonly cents: number;
+  readonly asOfMonth: string;
+}
+
+/** One expense category's share of a month's costs, positive cents. */
+export interface PropertyMonthCostView {
+  readonly categoryId: string | null;
+  readonly name: string | null;
+  readonly cents: number;
+}
+
+/** One calendar month: rent, costs, the entered interest (null is a gap) and net cash. */
+export interface PropertyMonthFiguresView {
+  readonly month: string;
+  readonly rentCents: number;
+  readonly costsCents: number;
+  readonly costsByCategory: readonly PropertyMonthCostView[];
+  readonly enteredInterestCents: number | null;
+  readonly netCashCents: number | null;
+  readonly principalCents: number;
+}
+
+/** One financial year (July–June) of the same, with its gap months named. */
+export interface PropertyFyFiguresView {
+  readonly fy: string;
+  readonly rentCents: number;
+  readonly costsCents: number;
+  readonly enteredInterestCents: number | null;
+  readonly netCashCents: number | null;
+  readonly principalCents: number;
+  readonly monthsWithoutInterest: readonly string[];
+}
+
+/** The gearing verdict on the last completed financial year. */
+export interface PropertyGearingView {
+  readonly label: "negative" | "positive" | "neutral";
+  readonly netCashCents: number;
+}
+
+/** One visible property's whole-property figures, newest month and FY first. */
+export interface PropertyFiguresView {
+  readonly valuation: PropertyValuationView | null;
+  readonly loanBalanceCents: number | null;
+  readonly equityCents: number | null;
+  readonly lvrPermille: number | null;
+  readonly months: readonly PropertyMonthFiguresView[];
+  readonly fys: readonly PropertyFyFiguresView[];
+  readonly gearing: PropertyGearingView | null;
+}
+
+/** One visible property, as the card and the detail header name it. */
+export interface PropertySummaryView {
+  readonly id: string;
+  readonly name: string;
+  readonly place: string | null;
+  readonly kind: "investment" | "home";
+  readonly weeklyRentCents: number | null;
+  readonly valueAccountId: string;
+  readonly loanAccountId: string | null;
+}
+
+/** What `GET /api/accounts/:id/property` answers; `linked:false` reads like a 404 client-side. */
+export type AccountPropertyResult =
+  | { readonly linked: false }
+  | {
+      readonly linked: true;
+      /** Which side of the property the requested account is. */
+      readonly role: "value" | "loan";
+      readonly property: PropertySummaryView;
+      readonly figures: PropertyFiguresView;
+      readonly viewerShareBp: number | null;
+    };
+
+/**
+ * The property behind an account. A ghost or invisible account id answers the standard
+ * 404 (treated here as no property); a visible account answers 200, with `{ linked:
+ * false }` when no property is visible behind it.
+ */
+export async function fetchAccountProperty(id: string): Promise<AccountPropertyResult> {
+  const res = await fetch(`/api/accounts/${encodeURIComponent(id)}/property`);
+  if (res.status === 404) return { linked: false };
+  if (!res.ok) throw await apiError(res);
+  return (await res.json()) as AccountPropertyResult;
+}
+
+/** One Properties card row: the property with its card figures folded in. */
+export interface PropertyCardView {
+  readonly property: PropertySummaryView;
+  readonly valueCents: number | null;
+  readonly valueAsOfMonth: string | null;
+  readonly loanName: string | null;
+  readonly monthlyRentCents: number | null;
+  readonly netCashCents: number | null;
+  readonly netCashMonths: number;
+  readonly viewerShareBp: number | null;
+}
+
+/** The Properties card's rows, one per property the viewer can see. */
+export async function listPropertyCards(): Promise<PropertyCardView[]> {
+  const res = await fetch("/api/properties");
+  if (!res.ok) throw await apiError(res);
+  return (await res.json()).cards as PropertyCardView[];
+}
+
+/** Records a valuation on a property's value account (the existing snapshots route). */
+export async function recordBalanceSnapshot(
+  accountId: string,
+  draft: { readonly asOf: string; readonly balanceCents: number },
+): Promise<void> {
+  await sendJson<unknown>(
+    "POST",
+    `/api/accounts/${encodeURIComponent(accountId)}/snapshots`,
+    draft,
+  );
+}
+
 export const THEMES = [
   "clay-linen",
   "harbour-morning",

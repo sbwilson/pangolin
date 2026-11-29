@@ -1178,6 +1178,13 @@ export {
   propertyFigures,
   ratioPermille,
 } from "./properties/figures.ts";
+export {
+  type AccountProperty,
+  listPropertyCards,
+  type PropertyCard,
+  type PropertySummary,
+  propertyForAccount,
+} from "./properties/view.ts";
 export { hiddenLabel, redact } from "./redact.ts";
 export {
   REPORT_BY,
