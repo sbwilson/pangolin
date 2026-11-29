@@ -11,6 +11,7 @@ import {
   type ActivityRepo,
   type AuditRepo,
   addLoanInterestEntry,
+  addLoanRateChange,
   BACKUP_DRILL_JOB,
   type Clock,
   closeAccount,
@@ -48,6 +49,7 @@ import {
   type ReviewItemRepo,
   raiseReviewItem,
   recordBalanceSnapshot,
+  setLoanTerms,
   setPrivacy,
   setSplitField,
   setSplits,
@@ -96,6 +98,9 @@ export const A_NAMES = {
   tag: "Delta Tag",
   activity: "Delta Activity",
   alias: "DELTA PAYEE ALIAS",
+  homeLoan: "Delta private home loan",
+  propertyAccount: "Delta private property",
+  property: "Delta hidden cottage",
 } as const;
 
 export const ACCOUNT_ITEM_REVIEW = defineReviewKind({
@@ -340,7 +345,8 @@ function collectPrivateIds(db: Db, a: string): PrivateIds {
 /**
  * Builds a world from the demo seed. `base` stops at the shared household; `delta` then lets
  * partner A add, rename, close and delete private accounts and the classification, snapshots,
- * transactions, splits, transfers, review items and audit rows that go with them. `dbFile` keeps
+ * transactions, splits, transfers, review items and audit rows that go with them, plus a
+ * private home loan and a property hidden behind a private value account. `dbFile` keeps
  * the database in a file instead of memory.
  */
 export function buildWorld(
@@ -659,7 +665,11 @@ export function dumpTables(db: Db): string {
     .join("\n");
 }
 
-type Shared = Partial<Record<Entity, string[]>>;
+/**
+ * The ids B may aim requests with, plus the seed's tracer loan: the shared `home_loan` the
+ * delta hides a private property behind (`applyDelta`), same id in every world.
+ */
+type Shared = Partial<Record<Entity, string[]>> & { readonly tracerLoan: string };
 
 /** What B may use in requests: shared rows, B's own private rows and household settings. */
 function sharedProbeData(db: Db, b: UseCaseContext, aId: string): Shared {
@@ -755,6 +765,7 @@ function sharedProbeData(db: Db, b: UseCaseContext, aId: string): Shared {
     notice: [notice?.id as string],
     importBatch: ["01J00000000000000000B00CH1"],
     loanInterestEntry: [interestEntry.id],
+    tracerLoan: tracerLoan.id,
   };
 }
 
@@ -805,7 +816,13 @@ function raiseItems(b: UseCaseContext, jointId: string, privateId: string): void
   });
 }
 
-/** Partner A's private delta: nothing in it is visible to B. */
+/**
+ * Partner A's private delta: nothing in it is visible to B. Besides private transaction and
+ * savings accounts with their classification, snapshots and audit rows, it holds a private
+ * `home_loan` (terms, starting rate, one entered period) and a private `property`-type value
+ * account; one `property` row links that value account to the shared tracer loan, so B reads
+ * the shared loan's property as `{linked:false}` here exactly as in base (AD-22).
+ */
 function applyDelta(db: Db, a: UseCaseContext, aId: string, shared: Shared) {
   const owner = [{ personId: aId, shareBp: 10_000 }];
   const make = (name: string, type: "transaction" | "savings") =>
@@ -814,6 +831,56 @@ function applyDelta(db: Db, a: UseCaseContext, aId: string, shared: Shared) {
   const savings = make(A_NAMES.renamedFrom, "savings");
   const closed = make("Delta closed private", "transaction");
   const deleted = make("Delta deleted private", "transaction");
+  // A's private loan and property (ticket 10): a private `home_loan` with its terms, starting
+  // rate and one entered statement period, a private `property`-type value account, and one
+  // `property` row linking that value account to the *shared* tracer loan. B reads none of it:
+  // the accounts are private, and the property row is AD-22-hidden through its private value
+  // account, so B's `…/<fortnightly-loan>/property` reads `{linked:false}` in both worlds.
+  const homeLoan = createAccount(a, {
+    name: A_NAMES.homeLoan,
+    type: "home_loan",
+    currency: "AUD",
+    isPrivate: true,
+    owners: owner,
+  });
+  setLoanTerms(a, {
+    accountId: homeLoan,
+    lender: "Delta lender",
+    loanType: "principal_and_interest",
+    borrowedCents: 480_000_00,
+    startOn: "2024-07-01",
+    termMonths: 360,
+    repaymentCents: 300_000,
+    repaymentCadence: "monthly",
+  });
+  addLoanRateChange(a, { accountId: homeLoan, effectiveFrom: "2024-07-01", rate: "6.20" });
+  addLoanInterestEntry(a, {
+    accountId: homeLoan,
+    periodStart: "2026-06-01",
+    periodEnd: "2026-06-30",
+    interestCents: 248_000,
+  });
+  const propertyValue = createAccount(a, {
+    name: A_NAMES.propertyAccount,
+    type: "property",
+    currency: "AUD",
+    isPrivate: true,
+    owners: owner,
+  });
+  db.prepare(
+    `INSERT INTO property (id, name, place, kind, value_account_id, loan_account_id,
+       weekly_rent_cents, purchase_price_cents, purchased_on, cost_base_adjustments_cents,
+       created_at, updated_at)
+     VALUES (?, ?, NULL, 'home', ?, ?, NULL, ?, '2024-07-01', NULL, ?, ?)`,
+  ).run(
+    "01J00000000000000000A00PR1",
+    A_NAMES.property,
+    propertyValue,
+    shared.tracerLoan,
+    520_000_00,
+    "2026-07-01T00:00:00.000Z",
+    "2026-07-01T00:00:00.000Z",
+  );
   // A's batch row on its private account: B must get the same 404 as for an id that never was.
   db.prepare(
     `INSERT INTO import_batch (id, account_id, source, file_sha256, row_count, new_count, dup_count, status, created_at, updated_at)

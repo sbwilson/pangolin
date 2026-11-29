@@ -53,6 +53,7 @@ import {
   flowKindSql,
   liveVisibleTxn,
   requireViewer,
+  splitPropertyHidden,
   type TxnProjection,
   visibleAccounts,
   visibleScope,
@@ -318,22 +319,46 @@ export function createAccountRepo(orm: Orm, check: () => void): AccountRepo {
   };
 }
 
-/** Attaches each transaction's splits, in chunks: SQLite caps the number of bound parameters. */
+/**
+ * Renders SQLite's 0/1 `propertyIdHidden` flag: a hidden link keeps `propertyIdHidden: true`
+ * (the `redact` idiom — SQL knows the truth, `redact` renders the absence); a visible one reads
+ * the plain `SplitRow`, so existing responses keep their exact bytes. The memory repo agrees.
+ */
+function renderFlag(row: SplitRow & { propertyIdHidden?: unknown }): SplitRow {
+  if (Number(row.propertyIdHidden) !== 1) {
+    const { propertyIdHidden: _hidden, ...plain } = row;
+    return plain as SplitRow;
+  }
+  return { ...row, propertyIdHidden: true };
+}
+
+/**
+ * Attaches each transaction's splits, in chunks: SQLite caps the number of bound parameters.
+ * With a `viewer`, each split also reads `propertyIdHidden: true` when its `propertyId` names a
+ * property the viewer may not see (AD-22) — `redact` drops the key on the way out. Without one
+ * (`findStored`, `hidingsBy`: the stored truth for audit rows and repairs) the splits stay plain.
+ */
 function withSplits<T extends { readonly id: string }>(
   orm: Orm,
   rows: T[],
+  viewer?: Viewer,
 ): (T & { readonly splits: SplitRow[] })[] {
   if (rows.length === 0) return [];
+  const columns =
+    viewer === undefined
+      ? splitColumns
+      : { ...splitColumns, propertyIdHidden: splitPropertyHidden(viewer) };
   const splits = new Map<string, SplitRow[]>();
   for (let i = 0; i < rows.length; i += 500) {
     const ids = rows.slice(i, i + 500).map((row) => row.id);
     const found = orm
-      .select(splitColumns)
+      .select(columns)
       .from(split)
       .where(inArray(split.transactionId, ids))
       .orderBy(asc(split.id))
-      .all() as SplitRow[];
-    for (const s of found) {
+      .all() as (SplitRow & { propertyIdHidden?: unknown })[];
+    for (const raw of found) {
+      const s = viewer === undefined ? (raw as SplitRow) : renderFlag(raw);
       const list = splits.get(s.transactionId) ?? [];
       list.push(s);
       splits.set(s.transactionId, list);
@@ -795,7 +820,7 @@ export function createTransactionRepo(orm: Orm, check: () => void): TransactionR
         .from(transaction)
         .where(and(eq(transaction.id, id), projection.where))
         .get();
-      return row === undefined ? undefined : withSplits(orm, [toView(row)])[0];
+      return row === undefined ? undefined : withSplits(orm, [toView(row)], viewer)[0];
     },
 
     findStored: (viewer, id) => {
@@ -1001,7 +1026,7 @@ export function createTransactionRepo(orm: Orm, check: () => void): TransactionR
         .where(projection.where)
         .orderBy(desc(transaction.postedOn), desc(transaction.id))
         .all();
-      return withSplits(orm, rows.map(toView));
+      return withSplits(orm, rows.map(toView), viewer);
     },
 
     listPage: (viewer, today, filter, at, limit) => {
@@ -1028,7 +1053,7 @@ export function createTransactionRepo(orm: Orm, check: () => void): TransactionR
         .offset("offset" in at ? at.offset : 0)
         .all();
       if (!newerFirst) rows.reverse();
-      return withSplits(orm, rows.map(toView));
+      return withSplits(orm, rows.map(toView), viewer);
     },
 
     summarise: (viewer, today, filter) => {
@@ -1181,6 +1206,15 @@ export function createTransactionRepo(orm: Orm, check: () => void): TransactionR
             orm.select({ id: payee.id }).from(payee).where(eq(payee.scopePersonId, personId)),
           ),
         )
+        .run().changes;
+    },
+
+    clearPropertyLinks: (propertyId) => {
+      check();
+      return orm
+        .update(split)
+        .set({ propertyId: null })
+        .where(eq(split.propertyId, propertyId))
         .run().changes;
     },
 

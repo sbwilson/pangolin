@@ -13,6 +13,7 @@ import { category } from "./schema/category.ts";
 import { categoryGroup } from "./schema/category-group.ts";
 import { payee } from "./schema/payee.ts";
 import { person } from "./schema/person.ts";
+import { property } from "./schema/property.ts";
 import { split } from "./schema/split.ts";
 import { transaction } from "./schema/transaction.ts";
 
@@ -236,6 +237,26 @@ export function flowKindSql(viewer: Viewer | undefined, options: FlowKindOptions
         WHEN ${groupKind} = 'transfer' THEN 'transfer'
         WHEN ${split.amountCents} > 0 THEN 'income'
         ELSE 'expense' END) END)`;
+}
+
+/**
+ * 1 when the `split` row's `property_id` names a property this viewer may not see (AD-22: the
+ * property is live and both its value account and, when set, its loan account are visible —
+ * the same scope as `repositories/properties.ts`' `visibleProperty`), else 0. A null link is
+ * never hidden. SQL projects the truth plus this flag; `redact` removes the key (AD-4's idiom).
+ * Throws without a viewer.
+ */
+export function splitPropertyHidden(viewer: Viewer | undefined): SQL {
+  if (viewer === undefined || viewer === null) {
+    throw new TypeError("splitPropertyHidden: a viewer is required");
+  }
+  if (viewer.kind === "system") return sql`0`;
+  return sql`(CASE WHEN ${split.propertyId} IS NULL THEN 0
+    ELSE (CASE WHEN EXISTS (SELECT 1 FROM ${property} WHERE ${property.id} = ${split.propertyId}
+        AND ${property.deletedAt} IS NULL
+        AND ${visibleAccountId(property.valueAccountId, viewer)}
+        AND (${property.loanAccountId} IS NULL OR ${visibleAccountId(property.loanAccountId, viewer)}))
+      THEN 0 ELSE 1 END) END)`;
 }
 
 /**

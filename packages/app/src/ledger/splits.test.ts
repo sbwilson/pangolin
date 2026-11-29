@@ -436,6 +436,26 @@ describe("ledger.setSplits", () => {
     expect(uow.state.splits.find((s) => s.propertyId === "P2")).toBeDefined();
   });
 
+  it("takes the unchanged fast path when the viewer cannot see the linked property", () => {
+    const { uow, a, b, of, shared, privateA, create } = setup();
+    insertProperty(uow, { id: "P4", valueAccountId: privateA });
+    const id = create(shared);
+    setSplits(of(a), { transactionId: id, splits: [{ amountCents: -1000, propertyId: "P4" }] });
+    const stored = JSON.stringify(uow.state.splits);
+    const audited = uow.state.audit.length;
+    // B reads the split redacted — the response carries no `propertyId` — and resubmits what
+    // it saw. The omitted link keeps its value, the row is byte-identical, so nothing is
+    // rewritten and nothing is audited (the hidden link's read flag must not defeat that).
+    const [shown] = getTransaction(of(b), { id }).splits;
+    expect(shown).not.toHaveProperty("propertyId");
+    setSplits(of(b), {
+      transactionId: id,
+      splits: [{ id: shown?.id as string, amountCents: -1000 }],
+    });
+    expect(JSON.stringify(uow.state.splits)).toBe(stored);
+    expect(uow.state.audit).toHaveLength(audited);
+  });
+
   it("keeps an omitted field, clears on null, and records the user source on change only", () => {
     const { uow, a, of, shared, cat, cat2, create } = setup();
     const id = create(shared);

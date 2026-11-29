@@ -87,7 +87,15 @@ export function setSplits(ctx: UseCaseContext, input: SetSplitsInput): LedgerTra
       before.amountCents - parsed.splits.reduce((sum, s) => sum + s.amountCents, 0);
     const fail = (message: string) => new AppError("Validation", message, { remainingCents });
 
-    const existing = new Map(before.splits.map((s) => [s.id as string, s]));
+    // The read-only `propertyIdHidden` projection flag is not a column: strip it here so
+    // `sameSplit`, the returned `old` identity and the unchanged fast path keep working when
+    // the viewer cannot see a linked property.
+    const existing = new Map<string, SplitRow>(
+      before.splits.map((s) => {
+        const { propertyIdHidden: _flag, ...plain } = s;
+        return [plain.id as string, plain];
+      }),
+    );
     const seen = new Set<string>();
     for (const s of parsed.splits) {
       if (s.id === undefined) continue;

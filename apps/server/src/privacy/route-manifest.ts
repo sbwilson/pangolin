@@ -457,14 +457,18 @@ export const MANIFEST: readonly ManifestEntry[] = [
   write("DELETE", "/api/accounts/:id/loan-interest/:entryId", {
     params: { id: "account", entryId: "loanInterestEntry" },
   }),
-  // Story 14.4: compute-only like `/api/planning/drawdowns/propose` — it reads a visible
-  // loan and answers a scenario; the visibility guard is its own (the seeded test 404s an
-  // invisible loan), and nothing is ever stored, so there is nothing to probe or undo.
+  // Story 14.4, enforced by the suite (ticket 10): compute-only, but it reads the loan account,
+  // so the suite aims A's private loan ids at it and requires the same 404 as a never-existed
+  // id. `access: "read"` says nothing is stored: the transcript replays GETs only, and the
+  // probe runs with a well-formed body — the visibility guard in `loan-what-if.ts` answers
+  // before any scenario arithmetic.
   {
-    kind: "exempt",
+    kind: "person",
     method: "POST",
     path: "/api/accounts/:id/loan-what-if",
-    reason: "Calculates a what-if extras or offset scenario on a loan visible to the viewer.",
+    access: "read",
+    params: { id: "account" },
+    body: () => ({ extraPerPeriodCents: 10_000 }),
   },
   read("/api/accounts/:id/snapshots", { params: { id: "account" } }),
   write("POST", "/api/accounts/:id/snapshots", {

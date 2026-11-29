@@ -1,7 +1,9 @@
 // The one place a hidden name becomes text (AD-4). The SQL projections in `packages/db` have
 // already nulled every hidden name, so `redact` decides nothing: it renders the placeholder for
 // rows the adapter flagged, once, on everything that leaves `app` (API responses, exports,
-// audit-log reads and review items). Notes and everything else stay as they are.
+// audit-log reads and review items). It also drops the `propertyId` of a split whose property
+// the viewer may not see (ticket 10, AD-22): same idiom, SQL projects the truth and a flag,
+// `redactRow` renders the absence. Notes and everything else stay as they are.
 import { parseDate } from "@pangolin/shared/temporal";
 import type { Viewer } from "./viewer.ts";
 
@@ -54,6 +56,12 @@ function redactRow(row: object): object {
   if (r.nameHidden === true) {
     const label = hiddenLabel(typeof r.nameHiddenUntil === "string" ? r.nameHiddenUntil : null);
     return { ...r, descriptionRaw: label, ...("payeeName" in r ? { payeeName: label } : {}) };
+  }
+  // A split read: the projection flagged its linked property as invisible to this viewer
+  // (AD-22). The link leaves entirely — no id, no flag — every other field untouched.
+  if (r.propertyIdHidden === true) {
+    const { propertyId: _propertyId, propertyIdHidden: _flag, ...plain } = r;
+    return plain;
   }
   // An audit read: the projection flagged it and nulled the name in the JSON.
   if (r.entity === "transaction" && typeof r.hiddenUntil === "string") {

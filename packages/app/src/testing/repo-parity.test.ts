@@ -2594,6 +2594,54 @@ function scenario(
   out["property.monthsMissingViewer"] = tx((r) => [
     throws(() => r.transactions.propertyMonths(undefined as never, propA)),
   ]);
+
+  // The hidden-property flag (ticket 10): a split linking a property the viewer may not see
+  // (propA's loan account is A's private one) reads `propertyIdHidden: true` on every
+  // viewer-projected read; the owner's read, a link the viewer can see (propB on B's own
+  // private value account) and the stored row from `findStored` all stay plain.
+  out["split.propertyHidden"] = tx((r) => {
+    const asBList = r.transactions.listVisible(asB, TODAY);
+    const rent = asBList.find((t) => t.descriptionRaw === "prop rent");
+    const rentB = asBList.find((t) => t.descriptionRaw === "prop B rent");
+    const rentAsA = r.transactions
+      .listVisible(asA, TODAY)
+      .find((t) => t.descriptionRaw === "prop rent");
+    return [
+      rent?.splits[0]?.propertyId,
+      rent?.splits[0]?.propertyIdHidden,
+      rentB?.splits[0]?.propertyIdHidden,
+      rentAsA?.splits[0]?.propertyIdHidden,
+      rent === undefined ? undefined : r.transactions.findStored(asB, rent.id)?.splits[0],
+      rent === undefined
+        ? undefined
+        : r.transactions.findVisible(asB, rent.id, TODAY)?.splits[0]?.propertyIdHidden,
+    ];
+  });
+
+  // The write-back: a caller spreading a flagged read row into `updateSplit`/`replaceSplits`
+  // (what `setSplitField`'s `{ ...old }` does) must persist no flag and lose no link — the db
+  // stores columns only, and memory must match it.
+  out["split.propertyHiddenWrite"] = tx((r) => {
+    const rent = r.transactions
+      .listVisible(asB, TODAY)
+      .find((t) => t.descriptionRaw === "prop rent");
+    const flagged = rent?.splits[0];
+    if (rent === undefined || flagged === undefined) return ["no flagged rent row"];
+    if (flagged.propertyIdHidden !== true) return ["the read carries no flag"];
+    r.transactions.updateSplit({ ...flagged, memo: "updated with the flag" });
+    const afterUpdate = r.transactions.findStored(asB, rent.id)?.splits[0];
+    r.transactions.replaceSplits(rent.id, [{ ...flagged, memo: "replaced with the flag" }]);
+    const afterReplace = r.transactions.findStored(asB, rent.id)?.splits[0];
+    return [
+      afterUpdate?.propertyIdHidden,
+      afterUpdate?.propertyId === propA,
+      afterUpdate?.memo,
+      afterReplace?.propertyIdHidden,
+      afterReplace?.propertyId === propA,
+      afterReplace?.memo,
+    ];
+  });
+
   softDeleteAccount(loanPrivA);
   out["property.afterLoanDeleted"] = tx((r) => [
     r.properties.get(asA, propA),
@@ -2604,6 +2652,47 @@ function scenario(
   out["property.monthsAfterLoanDeleted"] = tx((r) =>
     foldMonths(r.transactions.propertyMonths(asA, propA)),
   );
+
+  // The leave cascade (ticket 10): `listForAccount` finds a property row through its value
+  // account or its loan account; `clearPropertyLinks` nulls split links touching nothing else;
+  // `deleteRow` removes the row; `clearLoanLink` nulls a loan link and keeps the row.
+  const valC = newId<"Account">();
+  const loanC = newId<"Account">();
+  const propC = newId<"Property">();
+  const propD = newId<"Property">();
+  const cascadeTxn = propTxn(valC, "cascade rent", "2026-08-05", 250000);
+  tx((r) => {
+    r.accounts.insert({ ...account(valC, true), type: "property" }, [
+      { accountId: valC, personId: a, shareBp: 10000, createdAt: T, updatedAt: T },
+    ]);
+    r.accounts.insert({ ...account(loanC, true), type: "home_loan" }, [
+      { accountId: loanC, personId: a, shareBp: 10000, createdAt: T, updatedAt: T },
+    ]);
+    r.properties.insert(propertyRow(propC, valC, null));
+    r.properties.insert(propertyRow(propD, valShared, loanC));
+    r.transactions.insert(cascadeTxn, [
+      split(cascadeTxn.id, { amountCents: 250000, propertyId: propC }),
+    ]);
+  });
+  out["property.upkeep"] = tx((r) => {
+    const anchored = [
+      r.properties.listForAccount(valC).map((p) => p.id === propC),
+      r.properties.listForAccount(loanC).map((p) => p.id === propD),
+    ];
+    const cleared = r.transactions.clearPropertyLinks(propC);
+    r.properties.deleteRow(propC);
+    r.properties.clearLoanLink(loanC);
+    const stored = r.transactions.findStored(system, cascadeTxn.id)?.splits[0];
+    return [
+      anchored,
+      cleared,
+      r.properties.get(system, propC),
+      r.properties.listForAccount(valC).length,
+      stored?.propertyId,
+      stored?.updatedAt === T,
+      r.properties.get(system, propD)?.loanAccountId,
+    ];
+  });
 
   return out;
 }
@@ -2683,6 +2772,36 @@ describe("ledger and classification schema on SQLite", () => {
       ["2026-07", "value", "expense", null, -900],
       ["2026-07", "value", "expense", "Agent fees", -41000],
     ]);
+    // The flag: B's read of the shared rent row carries the propA link with `propertyIdHidden`
+    // (A's private loan is the AD-22 leg); A reads the same link plain, B's own propB link is
+    // plain, and the stored row from `findStored` keeps the link with no flag at all.
+    const flagReads = out["split.propertyHidden"] as [
+      string | undefined,
+      boolean | undefined,
+      boolean | undefined,
+      boolean | undefined,
+      { propertyId: string; propertyIdHidden?: boolean } | undefined,
+      boolean | undefined,
+    ];
+    expect(flagReads[0]).toBeDefined();
+    expect(flagReads[1]).toBe(true);
+    expect(flagReads[2]).toBeUndefined();
+    expect(flagReads[3]).toBeUndefined();
+    expect(flagReads[4]?.propertyId).toBe(flagReads[0]);
+    expect(flagReads[4]?.propertyIdHidden).toBeUndefined();
+    expect(flagReads[5]).toBe(true);
+    // The write-back drops the flag in both adapters and keeps the link.
+    expect(out["split.propertyHiddenWrite"]).toEqual([
+      undefined,
+      true,
+      "updated with the flag",
+      undefined,
+      true,
+      "replaced with the flag",
+    ]);
+    // The upkeep trio: anchored rows found through either leg, the property row deleted,
+    // the split link nulled with nothing else touched, the loan link nulled and kept.
+    expect(out["property.upkeep"]).toEqual([[[true], [true]], 1, undefined, 0, null, true, null]);
     expect(out["reviewItem.unknownAccount"]).toBe("error:FOREIGN KEY");
     expect(out["reviewItem.knownAccount"]).toBe(true);
     expect(out["group.members.beforeDelete"]).toEqual([

@@ -1135,21 +1135,31 @@ function accountVisible(working: MemoryState, viewer: Viewer, account: AccountRo
 }
 
 /**
- * The memory mirror of `db/repositories/properties.ts` (story 14.7): a property is visible
- * only when its value account and, when present, its loan account are both visible — the
- * most restrictive of the two (AD-22). `accountVisible` already excludes deleted accounts,
- * matching the SQL fragment's `deleted_at IS NULL`.
+ * The memory mirror of `db/repositories/properties.ts`' `visibleProperty` (story 14.7, AD-22):
+ * a property is visible only when its value account and, when present, its loan account are
+ * both visible — the most restrictive of the two. `accountVisible` already excludes deleted
+ * accounts, matching the SQL fragment's `deleted_at IS NULL`.
  */
+function propertyVisible(working: MemoryState, viewer: Viewer, row: PropertyRow): boolean {
+  const value = working.accounts.find((a) => a.id === row.valueAccountId);
+  if (value === undefined || !accountVisible(working, viewer, value)) return false;
+  if (row.loanAccountId !== null) {
+    const loan = working.accounts.find((a) => a.id === row.loanAccountId);
+    if (loan === undefined || !accountVisible(working, viewer, loan)) return false;
+  }
+  return true;
+}
+
+/** The memory mirror of `db/privacy.ts` `splitPropertyHidden`: system sees everything. */
+function splitPropertyHiddenFor(working: MemoryState, viewer: Viewer, row: SplitRow): boolean {
+  if (viewer.kind === "system" || row.propertyId === null) return false;
+  const property = working.properties.find((p) => p.id === row.propertyId);
+  return property === undefined || !propertyVisible(working, viewer, property);
+}
+
 function propertiesRepo(working: MemoryState, check: () => void): PropertyRepo {
-  const visible = (viewer: Viewer, row: PropertyRow): boolean => {
-    const value = working.accounts.find((a) => a.id === row.valueAccountId);
-    if (value === undefined || !accountVisible(working, viewer, value)) return false;
-    if (row.loanAccountId !== null) {
-      const loan = working.accounts.find((a) => a.id === row.loanAccountId);
-      if (loan === undefined || !accountVisible(working, viewer, loan)) return false;
-    }
-    return true;
-  };
+  const visible = (viewer: Viewer, row: PropertyRow): boolean =>
+    propertyVisible(working, viewer, row);
   return {
     get: (viewer, id) => {
       check();
@@ -1176,6 +1186,25 @@ function propertiesRepo(working: MemoryState, check: () => void): PropertyRepo {
         throw new Error("UNIQUE constraint failed: property.id");
       }
       working.properties.push(row);
+    },
+    listForAccount: (accountId) => {
+      check();
+      return working.properties
+        .filter((p) => p.valueAccountId === accountId || p.loanAccountId === accountId)
+        .slice()
+        .sort((a, b) =>
+          a.createdAt === b.createdAt ? (a.id < b.id ? -1 : 1) : a.createdAt < b.createdAt ? -1 : 1,
+        );
+    },
+    deleteRow: (id) => {
+      check();
+      working.properties = working.properties.filter((p) => p.id !== id);
+    },
+    clearLoanLink: (accountId) => {
+      check();
+      working.properties = working.properties.map((p) =>
+        p.loanAccountId === accountId ? { ...p, loanAccountId: null } : p,
+      );
     },
   };
 }
@@ -1470,11 +1499,39 @@ function requireSplitIdsFree(working: MemoryState, fresh: readonly SplitRow[]): 
 }
 
 function transactionRepo(working: MemoryState, check: () => void): TransactionRepo {
-  const withSplits = <T extends { readonly id: string }>(row: T): T & { splits: SplitRow[] } => ({
+  /**
+   * The row with its splits, oldest id first. With a `viewer`, a split whose `propertyId` names
+   * a property the viewer may not see reads `propertyIdHidden: true` (AD-22; the mirror of the
+   * db projection's flag — only ever attached when true, never for a system viewer).
+   */
+  /**
+   * The row as the db would store it: the read-only `propertyIdHidden` projection flag is not a
+   * column, and a stale copy kept in memory would drop a property link that has since become
+   * visible again (the reads compute the flag fresh; stored rows never carry it).
+   */
+  const storedSplit = (row: SplitRow): SplitRow => {
+    if (row.propertyIdHidden === undefined) return row;
+    const { propertyIdHidden: _flag, ...plain } = row;
+    return plain;
+  };
+  const withSplits = <T extends { readonly id: string }>(
+    row: T,
+    viewer?: Viewer,
+  ): T & { splits: SplitRow[] } => ({
     ...row,
-    splits: working.splits
-      .filter((split) => split.transactionId === row.id)
-      .sort((a, b) => (a.id < b.id ? -1 : 1)),
+    splits:
+      viewer === undefined
+        ? working.splits
+            .filter((split) => split.transactionId === row.id)
+            .sort((a, b) => (a.id < b.id ? -1 : 1))
+        : working.splits
+            .filter((split) => split.transactionId === row.id)
+            .sort((a, b) => (a.id < b.id ? -1 : 1))
+            .map((split) =>
+              splitPropertyHiddenFor(working, viewer, split)
+                ? { ...split, propertyIdHidden: true }
+                : split,
+            ),
   });
   const view = (viewer: Viewer, row: TransactionRow, today: string): VisibleTransaction => {
     const hidden = nameHiddenFor(viewer, row, today);
@@ -1488,18 +1545,21 @@ function transactionRepo(working: MemoryState, check: () => void): TransactionRe
                 p.scopePersonId === null ||
                 p.scopePersonId === viewer.personId),
           );
-    return withSplits({
-      ...row,
-      descriptionRaw: hidden ? null : row.descriptionRaw,
-      fingerprint: hidden ? null : row.fingerprint,
-      externalId: hidden ? null : row.externalId,
-      payeeId: payee === undefined ? null : row.payeeId,
-      payeeName: payee?.name ?? null,
-      logoAttachmentId: payee?.logoAttachmentId ?? null,
-      nameHidden: hidden,
-      transferLabel: transferLabelFor(working, viewer, row),
-      splits: [],
-    });
+    return withSplits(
+      {
+        ...row,
+        descriptionRaw: hidden ? null : row.descriptionRaw,
+        fingerprint: hidden ? null : row.fingerprint,
+        externalId: hidden ? null : row.externalId,
+        payeeId: payee === undefined ? null : row.payeeId,
+        payeeName: payee?.name ?? null,
+        logoAttachmentId: payee?.logoAttachmentId ?? null,
+        nameHidden: hidden,
+        transferLabel: transferLabelFor(working, viewer, row),
+        splits: [],
+      },
+      viewer,
+    );
   };
   const visibleRows = (viewer: Viewer) => {
     const visibleIds = new Set(
@@ -1698,9 +1758,9 @@ function transactionRepo(working: MemoryState, check: () => void): TransactionRe
         .map((s) => {
           if (s.transactionId !== transactionId) return s;
           const next = splits.find((n) => n.id === s.id);
-          return next === undefined ? s : { ...next, createdAt: s.createdAt };
+          return next === undefined ? s : storedSplit({ ...next, createdAt: s.createdAt });
         });
-      working.splits.push(...splits.filter((s) => !mine.has(s.id)));
+      working.splits.push(...splits.filter((s) => !mine.has(s.id)).map(storedSplit));
     },
     updateSplit: (row) => {
       check();
@@ -1710,7 +1770,7 @@ function transactionRepo(working: MemoryState, check: () => void): TransactionRe
       const before = working.splits[index];
       if (before === undefined) return false;
       working.splits[index] = {
-        ...row,
+        ...storedSplit(row),
         transactionId: before.transactionId,
         createdAt: before.createdAt,
       };
@@ -1796,6 +1856,16 @@ function transactionRepo(working: MemoryState, check: () => void): TransactionRe
         if (row.payeeId === null || !mine.has(row.payeeId)) return row;
         changed += 1;
         return { ...row, payeeId: null };
+      });
+      return changed;
+    },
+    clearPropertyLinks: (propertyId) => {
+      check();
+      let changed = 0;
+      working.splits = working.splits.map((row) => {
+        if (row.propertyId !== propertyId) return row;
+        changed += 1;
+        return { ...row, propertyId: null };
       });
       return changed;
     },

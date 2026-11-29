@@ -77,6 +77,20 @@ describe("redact", () => {
     expect(row).toMatchObject({ before: label, after: null });
   });
 
+  it("drops the property link of a split whose property the viewer may not see, nothing else", () => {
+    const rows = [
+      { id: "s1", amountCents: -100, propertyId: "prop-1", propertyIdHidden: true, memo: "keep" },
+      { id: "s2", amountCents: -200, propertyId: "prop-2", propertyIdHidden: false },
+      { id: "s3", amountCents: -300, propertyId: null },
+    ];
+    const [hidden, unflagged, plain] = redact(viewer, rows);
+    expect(hidden).not.toHaveProperty("propertyId");
+    expect(hidden).not.toHaveProperty("propertyIdHidden");
+    expect(hidden).toMatchObject({ id: "s1", amountCents: -100, memo: "keep" });
+    expect(unflagged).toEqual(rows[1]);
+    expect(plain).toEqual(rows[2]);
+  });
+
   it("throws without a viewer", () => {
     expect(() => redact(undefined, [])).toThrow(TypeError);
   });

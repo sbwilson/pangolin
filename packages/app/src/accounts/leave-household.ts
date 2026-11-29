@@ -38,7 +38,9 @@ export interface LeaveHouseholdContext extends UseCaseContext {
  *    files no other hand-off still links;
  *  - hard-deletes each private account of the leaver, with its transactions, splits, split tags,
  *    snapshots, owner rows, transfer-group links, account-scoped review items, import batches and
- *    their rows (and, after the commit, the statement files no other row links) and audit rows. The
+ *    their rows (and, after the commit, the statement files no other row links), the property rows
+ *    it values (AD-22: a loan link through a deleted account only nulls, never moves ownership)
+ *    and audit rows. The
  *    surviving side of a transfer is unlinked and kept (decision 81);
  *  - makes the partner the sole owner of every other account the leaver owned (the shared
  *    accounts and their expenses stay), through an owner swap that does not touch
@@ -241,9 +243,11 @@ function handOver(
  * The cascade of a private account's delete: transfer-group links (the other side of a transfer
  * is kept and unlinked, audited as its owner's, decision 81), account-scoped review items,
  * balance snapshots, transactions with their splits and split tags, the import batches and their
- * rows (a batch's statement file, no longer linked, joins `orphanFiles`), the owner rows and the
- * account, then every audit row of the account. The account's use cases never delete one (a
- * closed account is archived); this is internal to the leave and deliberately not exported.
+ * rows (a batch's statement file, no longer linked, joins `orphanFiles`), the property rows it
+ * values (their links on surviving splits nulled first) and any loan link through it (AD-22),
+ * the owner rows and the account, then every audit row of the account. The account's use cases
+ * never delete one (a closed account is archived); this is internal to the leave and
+ * deliberately not exported.
  */
 function deleteAccountRows(
   tx: TxRepos,
@@ -295,6 +299,15 @@ function deleteAccountRows(
   // entries go first, and any other loan's offset link to it is cleared (AD-18 deletion).
   tx.loans.clearOffsetTo(accountId);
   tx.loans.deleteForAccount(accountId);
+  // Property rows anchor on their two accounts (AD-22): one valued by this account goes with
+  // it, its links on surviving splits cleared first; one merely loaned through this account
+  // keeps its row and nulls the link — ownership stayed with the value account.
+  for (const owned of tx.properties.listForAccount(accountId)) {
+    if (owned.valueAccountId !== accountId) continue;
+    tx.transactions.clearPropertyLinks(owned.id);
+    tx.properties.deleteRow(owned.id);
+  }
+  tx.properties.clearLoanLink(accountId);
   tx.accounts.deleteRows(accountId);
   tx.audit.deleteForAccount(accountId);
 }

@@ -68,6 +68,9 @@ export function remainingCents(row: Pick<VisibleTransaction, "amountCents" | "sp
 /**
  * One transaction as a use case returns it: a hidden name rendered by `redact` (AD-4), each
  * split with its tags (`tags` as `TagRepo.listForSplits` returns them), and `remainingCents`.
+ * The splits go through `redact` too: a split whose linked property is hidden from the viewer
+ * leaves without its `propertyId` (ticket 10, AD-22), so every response carrying splits drops
+ * the key wherever it appears.
  */
 export function toLedgerTransaction(
   viewer: Viewer,
@@ -75,7 +78,10 @@ export function toLedgerTransaction(
   tags: readonly SplitTagged[] = [],
 ): LedgerTransaction {
   const grouped = tagsBySplit(tags);
-  const splits: LedgerSplit[] = row.splits.map((s) => ({ ...s, tags: grouped.get(s.id) ?? [] }));
+  const splits: LedgerSplit[] = redact(viewer, row.splits).map((s) => ({
+    ...s,
+    tags: grouped.get(s.id) ?? [],
+  }));
   const redacted = redact(viewer, [row])[0] as unknown as Omit<LedgerTransaction, "remainingCents">;
   return { ...redacted, splits, remainingCents: remainingCents(row) };
 }

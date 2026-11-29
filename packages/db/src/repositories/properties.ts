@@ -1,7 +1,9 @@
 // The property repository (story 14.7). Unlike `repositories/loans.ts`, which trusts the use
 // case to have proven the account visible, this one scopes in SQL (AD-3's scoped-table rule):
 // a property is visible when BOTH its value account and its loan account are, a null loan
-// account scoping on the value account alone (AD-22's most restrictive of the two).
+// account scoping on the value account alone (AD-22's most restrictive of the two). The
+// `listForAccount`/`deleteRow`/`clearLoanLink` upkeep trio is deliberately unscoped, like
+// `accounts.ownedBy`: `leaveHousehold` sweeps data no viewer may see.
 import type { PropertyRepo, PropertyRow, Viewer } from "@pangolin/app";
 import { and, asc, eq, isNull, or } from "drizzle-orm";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
@@ -58,6 +60,27 @@ export function createPropertiesRepo(orm: Orm, check: () => void): PropertyRepo 
     insert: (row) => {
       check();
       orm.insert(property).values(row).run();
+    },
+    listForAccount: (accountId) => {
+      check();
+      return orm
+        .select(ROW_COLUMNS)
+        .from(property)
+        .where(or(eq(property.valueAccountId, accountId), eq(property.loanAccountId, accountId)))
+        .orderBy(asc(property.createdAt), asc(property.id))
+        .all() as PropertyRow[];
+    },
+    deleteRow: (id) => {
+      check();
+      orm.delete(property).where(eq(property.id, id)).run();
+    },
+    clearLoanLink: (accountId) => {
+      check();
+      orm
+        .update(property)
+        .set({ loanAccountId: null })
+        .where(eq(property.loanAccountId, accountId))
+        .run();
     },
   };
 }

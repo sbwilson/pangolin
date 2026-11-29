@@ -59,6 +59,9 @@ import {
   type Flavour,
   type HiddenRun,
   hiddenNameScenario,
+  type KestrelRun,
+  kestrelScenario,
+  kestrelView,
   LEAVE_HIDDEN_NAME,
   type LeaveRun,
   leaveScenario,
@@ -1761,6 +1764,167 @@ describe("owner changes and privacy switches", () => {
         0,
       );
       expect(forA.filter((r) => r.accountId === ids.privateAccount).length).toBeGreaterThan(1);
+    });
+  });
+});
+
+describe("Kestrel Lane: a property behind a private value or loan account", () => {
+  let pair: Pair<KestrelRun>;
+  beforeAll(async () => {
+    pair = await runPair(kestrelScenario);
+  });
+
+  /** The view keys B compared at each checkpoint: the six paths and the two repo reads. */
+  const keysOf = (run: KestrelRun) => [
+    ...kestrelView(run.ids).paths.map((path) => `GET ${path}`),
+    ...kestrelView(run.ids).transactionIds.map((id) => `repo findVisible(B, ${id})`),
+  ];
+
+  it("gives B the same reads in both worlds at every checkpoint", () => {
+    expect([...pair.seen[0].keys()]).toEqual([
+      "start",
+      "value account private",
+      "value account public again",
+      "loan account private",
+      "loan account public again",
+      "loan account B's",
+      "loan account A's again",
+    ]);
+    expect(checkpointProblems(pair.seen)).toEqual([]);
+  });
+
+  it("answers each step as the rules say, and the same in both worlds", () => {
+    const [left, right] = pair.runs;
+    expect(outcomes(right.steps)).toEqual(outcomes(left.steps));
+    expect(left.steps.map((s) => [s.name, s.status])).toEqual([
+      ["A makes the value account private", 200],
+      ["A makes the value account public", 200],
+      ["A makes the loan account private", 200],
+      ["A makes the loan account public", 200],
+      ["A hands the loan account to B", 200],
+      ["B hands the loan account back to A", 200],
+    ]);
+  });
+
+  it("hides the property through either account alone: 404 on the hidden leg, {linked:false} on the visible one", () => {
+    pair.runs.forEach((run, i) => {
+      const { ids } = run;
+      const seen = pair.seen[i] as Seen;
+      const read = (label: string, path: string) => seen.get(label)?.get(`GET ${path}`) ?? "";
+      const accountGone = '404 {"error":{"code":"NotFound","message":"Account not found"}}';
+      const unlinked = '200 {"linked":false}';
+      // Value account private: its own property route and its rows go; the loan leg says unlinked.
+      expect(read("value account private", `/api/accounts/${ids.valueAccount}/property`)).toBe(
+        accountGone,
+      );
+      expect(read("value account private", `/api/accounts/${ids.loanAccount}/property`)).toBe(
+        unlinked,
+      );
+      expect(read("value account private", `/api/ledger/transactions/${ids.rentTransaction}`)).toBe(
+        '404 {"error":{"code":"NotFound","message":"Transaction not found"}}',
+      );
+      expect(
+        read("value account private", `/api/ledger/transactions/${ids.repaymentTransaction}`),
+      ).toContain("200");
+      // Loan account private: symmetric, AD-22's other leg — and its schedule 404s too.
+      expect(read("loan account private", `/api/accounts/${ids.loanAccount}/property`)).toBe(
+        accountGone,
+      );
+      expect(read("loan account private", `/api/accounts/${ids.loanAccount}/loan-schedule`)).toBe(
+        accountGone,
+      );
+      expect(read("loan account private", `/api/accounts/${ids.valueAccount}/property`)).toBe(
+        unlinked,
+      );
+      expect(
+        read("loan account private", `/api/ledger/transactions/${ids.repaymentTransaction}`),
+      ).toBe('404 {"error":{"code":"NotFound","message":"Transaction not found"}}');
+      // Either leg hidden, the card is gone from the board and no read names the property.
+      for (const label of ["value account private", "loan account private"]) {
+        expect(read(label, "/api/properties"), label).toBe('200 {"cards":[]}');
+        for (const key of keysOf(run)) {
+          if (key.startsWith("repo ")) continue;
+          expect(seen.get(label)?.get(key) ?? "", `${label}: ${key}`).not.toContain(ids.property);
+        }
+      }
+    });
+  });
+
+  it("drops the split's propertyId while the property is hidden, and restores it after", () => {
+    pair.runs.forEach((run, i) => {
+      const { ids } = run;
+      const seen = pair.seen[i] as Seen;
+      const rentPath = `/api/ledger/transactions/${ids.rentTransaction}`;
+      const repayPath = `/api/ledger/transactions/${ids.repaymentTransaction}`;
+      // At the start both links read true.
+      expect(seen.get("start")?.get(`GET ${rentPath}`)).toContain(`"propertyId":"${ids.property}"`);
+      expect(seen.get("start")?.get(`GET ${repayPath}`)).toContain(
+        `"propertyId":"${ids.property}"`,
+      );
+      // Loan private: the rent row stays visible on the public value account, link removed —
+      // no id, no flag — every other field intact.
+      const rentHidden = seen.get("loan account private")?.get(`GET ${rentPath}`) ?? "";
+      expect(rentHidden.startsWith("200 "), "rent still reads").toBe(true);
+      expect(rentHidden).not.toContain("propertyId");
+      expect(rentHidden).toContain("Rent received");
+      // The repository read keeps the truth and carries the flag: `redact` decides, not the SQL.
+      const rentRepo =
+        seen.get("loan account private")?.get(`repo findVisible(B, ${ids.rentTransaction})`) ?? "";
+      expect(rentRepo).toContain(`"propertyId":"${ids.property}"`);
+      expect(rentRepo).toContain('"propertyIdHidden":true');
+      // Value private: symmetric on the repayment row.
+      const repayHidden = seen.get("value account private")?.get(`GET ${repayPath}`) ?? "";
+      expect(repayHidden.startsWith("200 "), "repayment still reads").toBe(true);
+      expect(repayHidden).not.toContain("propertyId");
+      expect(repayHidden).toContain("Repayment received");
+      // The visible-era reads carry no flag at all.
+      expect(seen.get("start")?.get(`repo findVisible(B, ${ids.rentTransaction})`)).not.toContain(
+        "propertyIdHidden",
+      );
+    });
+  });
+
+  it("keeps the private-era repayment edit out of B's reads and restores every byte after", () => {
+    pair.runs.forEach((run, i) => {
+      const seen = pair.seen[i] as Seen;
+      const start = seen.get("start") as Map<string, string>;
+      for (const label of [
+        "value account public again",
+        "loan account public again",
+        "loan account B's",
+        "loan account A's again",
+      ]) {
+        const at = seen.get(label) as Map<string, string>;
+        for (const key of keysOf(run)) {
+          expect(at.get(key), `${label}: ${key}`).toBe(start.get(key));
+        }
+      }
+      // The private-era note belongs to neither world's B, though A wrote it in one of them.
+      expect(JSON.stringify([...start.values()])).not.toContain("private-era note");
+    });
+  });
+
+  it("leaves the delta's private property invisible on the shared tracer loan, byte-identical to base", () => {
+    const base = world("base");
+    const delta = world("delta");
+    const readsOf = async (w: World) => {
+      const tracer = w.db
+        .prepare("SELECT id FROM account WHERE name = ?")
+        .pluck()
+        .get("Fortnightly home loan") as string;
+      const property = await w.request("b", "GET", `/api/accounts/${tracer}/property`);
+      const cards = await w.request("b", "GET", "/api/properties");
+      return {
+        property: normaliseRequestIds(`${property.status} ${property.text}`),
+        cards: normaliseRequestIds(`${cards.status} ${cards.text}`),
+      };
+    };
+    return Promise.all([readsOf(base), readsOf(delta)]).then(([b, d]) => {
+      expect(d).toEqual(b);
+      expect(b.property).toBe('200 {"linked":false}');
+      // The card B does see in both worlds is the public Kestrel card, nothing more.
+      expect(b.cards).toContain("Kestrel Lane");
+      expect(b.cards).not.toContain(A_NAMES.property);
     });
   });
 });

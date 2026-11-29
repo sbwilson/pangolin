@@ -8,6 +8,9 @@
 //                       transaction; B reads, then edits, splits, tags and deletes it.
 //   switchScenario      owner changes and privacy switches, both ways, on accounts whose history
 //                       or hidden names must stay out of B's sight.
+//   kestrelScenario     A flips the seeded investment property's value and loan accounts private
+//                       and back and hands the loan account over; B's property reads, the card
+//                       tiers and the split's `propertyId` drop must follow (ticket 10).
 //   leaveScenario       A leaves the household holding private data in one world and none in the
 //                       other; B then reads, and writes on what A handed over.
 import { createHash } from "node:crypto";
@@ -573,6 +576,196 @@ export async function switchScenario(
     activity: activity.id,
   };
   return { ids, steps };
+}
+
+// ------------------------------------------------------------------------------------ kestrel
+
+export interface KestrelIds {
+  /** The seeded investment property: its value account, its loan account, the row itself. */
+  readonly valueAccount: string;
+  readonly loanAccount: string;
+  readonly property: string;
+  /** A rent row (on the value account) and a repayment row (on the loan account). */
+  readonly rentTransaction: string;
+  readonly repaymentTransaction: string;
+}
+
+export interface KestrelRun {
+  readonly ids: KestrelIds;
+  readonly steps: Step[];
+}
+
+/**
+ * The property row and the two accounts and transactions the scenario flips, found through the
+ * scoped repositories (no raw SQL: the read rule), throwing when the seed stops matching.
+ */
+function kestrelRows(world: World, a: UseCaseContext) {
+  const today = world.clock.today().toString();
+  return a.uow.read((repos) => {
+    const account = (name: string): string => {
+      const found = repos.accounts.list(a.viewer).find((row) => row.name === name);
+      if (found === undefined) throw new Error(`Kestrel scenario: no account ${name}`);
+      return found.id;
+    };
+    const property = repos.properties
+      .listVisible(a.viewer)
+      .find((row) => row.name === "Kestrel Lane");
+    if (property === undefined) throw new Error("Kestrel scenario: no property Kestrel Lane");
+    const transaction = (accountId: string, description: string): string => {
+      const found = repos.transactions
+        .listVisible(a.viewer, today)
+        .filter((row) => row.accountId === accountId && row.descriptionRaw === description)
+        .sort((x, y) => (x.id < y.id ? -1 : 1));
+      const id = found[0]?.id;
+      if (id === undefined) {
+        throw new Error(`Kestrel scenario: no ${description} on ${accountId}`);
+      }
+      return id;
+    };
+    const valueAccount = account("Investment property");
+    const loanAccount = account("Investment property loan");
+    return {
+      valueAccount,
+      loanAccount,
+      property: property.id,
+      rentTransaction: transaction(valueAccount, "Rent received"),
+      repaymentTransaction: transaction(loanAccount, "Repayment received"),
+    };
+  });
+}
+
+/** What B reads at every Kestrel checkpoint: the property's own routes and both accounts' legs. */
+export const kestrelView = (ids: KestrelIds): View => ({
+  paths: [
+    "/api/properties",
+    `/api/accounts/${ids.valueAccount}/property`,
+    `/api/accounts/${ids.loanAccount}/property`,
+    `/api/accounts/${ids.loanAccount}/loan-schedule`,
+    `/api/ledger/transactions/${ids.rentTransaction}`,
+    `/api/ledger/transactions/${ids.repaymentTransaction}`,
+  ],
+  transactionIds: [ids.rentTransaction, ids.repaymentTransaction],
+});
+
+/**
+ * The seeded investment property (Kestrel Lane) taken apart and put back: A flips the value
+ * account private and back, then the loan account private and back — each leg hiding the property
+ * from B through one AD-22 leg while the other account stays readable — and last hands the loan
+ * account's ownership to B and takes it back. The two worlds differ only in the private-era edit
+ * A makes to a repayment description while the loan account is private (restored before the flip
+ * back, so its audit rows are scoped to A and the row reads its original text again).
+ *
+ * While a leg is hidden, B keeps the visible account's reads: the property paths answer
+ * `{linked:false}`, the card is gone from `/api/properties`, and the still-visible transactions'
+ * splits drop their `propertyId` — the flag `redact` renders as absence. Ownership of the property
+ * follows the value account alone, so the transfer checkpoints must read like the start.
+ */
+export async function kestrelScenario(
+  world: World,
+  flavour: Flavour,
+  observe: Observe,
+): Promise<KestrelRun> {
+  const a = world.ctx("a");
+  const A = world.people.a;
+  const B = world.people.b;
+  const steps: Step[] = [];
+
+  const { valueAccount, loanAccount, property, rentTransaction, repaymentTransaction } =
+    kestrelRows(world, a);
+
+  const view = kestrelView({
+    valueAccount,
+    loanAccount,
+    property,
+    rentTransaction,
+    repaymentTransaction,
+  });
+  const privacy = (isPrivate: boolean) => ({ isPrivate });
+  const owners = (...people: [string, number][]) => ({
+    owners: people.map(([personId, shareBp]) => ({ personId, shareBp })),
+  });
+
+  await observe("start", view);
+  world.startRequestIds();
+
+  // The value-account leg: B loses the value account and everything on it; the loan account's
+  // property read says `{linked:false}` and its repayment splits lose the link.
+  await step(
+    world,
+    steps,
+    "a",
+    "A makes the value account private",
+    "POST",
+    `/api/accounts/${valueAccount}/privacy`,
+    privacy(true),
+  );
+  await observe("value account private", view);
+  await step(
+    world,
+    steps,
+    "a",
+    "A makes the value account public",
+    "POST",
+    `/api/accounts/${valueAccount}/privacy`,
+    privacy(false),
+  );
+  await observe("value account public again", view);
+
+  // The loan-account leg, mirrored: while it is private A edits a repayment description and puts
+  // the original text back, so the flip back scopes both audit rows to A and B's reads never move.
+  await step(
+    world,
+    steps,
+    "a",
+    "A makes the loan account private",
+    "POST",
+    `/api/accounts/${loanAccount}/privacy`,
+    privacy(true),
+  );
+  updateTransaction(a, {
+    id: repaymentTransaction,
+    description: `Kestrel ${flavour} private-era note`,
+  });
+  updateTransaction(a, { id: repaymentTransaction, description: "Repayment received" });
+  await observe("loan account private", view);
+  await step(
+    world,
+    steps,
+    "a",
+    "A makes the loan account public",
+    "POST",
+    `/api/accounts/${loanAccount}/privacy`,
+    privacy(false),
+  );
+  await observe("loan account public again", view);
+
+  // Ownership: the loan account's owners move A→B→A; the property belongs to the value account,
+  // so every B read here must match the start checkpoint byte for byte.
+  await step(
+    world,
+    steps,
+    "a",
+    "A hands the loan account to B",
+    "PATCH",
+    `/api/accounts/${loanAccount}`,
+    owners([B, 10_000]),
+  );
+  await observe("loan account B's", view);
+  await step(
+    world,
+    steps,
+    "b",
+    "B hands the loan account back to A",
+    "PATCH",
+    `/api/accounts/${loanAccount}`,
+    owners([A, 10_000]),
+  );
+  await observe("loan account A's again", view);
+
+  return {
+    ids: { valueAccount, loanAccount, property, rentTransaction, repaymentTransaction },
+    steps,
+  };
 }
 
 // ------------------------------------------------------------------------------------ leave

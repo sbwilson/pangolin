@@ -109,6 +109,14 @@ const VIEWERLESS: Readonly<Record<string, string>> = {
   "ImportBatchRepo.insert": "a new batch; the use case checked the account with findVisible",
   "ImportBatchRepo.deleteForAccount":
     "write-only: a private account is hard-deleted and its batches go with it (the leave)",
+  "PropertyRepo.listForAccount":
+    "upkeep read for the leave: the property rows anchored on the account, like `AccountRepo.owners`",
+  "PropertyRepo.deleteRow":
+    "write-only: a private value account is hard-deleted and the property it values goes with it (the leave)",
+  "PropertyRepo.clearLoanLink":
+    "write-only: nulls the loan link of a hard-deleted private loan account; the property stays (AD-22, the leave)",
+  "TransactionRepo.clearPropertyLinks":
+    "write-only: nulls the links of splits that survive a property row deleted with its value account (AD-18, the leave)",
   "ImportBatchRepo.updateCountsAndStatus": "the use case checked the account with findVisible",
   "ImportBatchRepo.markUndone": "the use case found the batch with find, as its importer, first",
   "ImportBatchRepo.listLiveTransactionIds":

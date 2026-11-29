@@ -421,6 +421,12 @@ export interface SplitRow {
   readonly beneficiary: string;
   /** The linked property; SetSplits refuses an id the viewer cannot see (story 14.7). */
   readonly propertyId: string | null;
+  /**
+   * Read-only flag (ticket 10): true when `propertyId` links a property this viewer may not see
+   * (AD-22). Absent or false on visible links, so existing reads keep their exact bytes;
+   * `redact` drops both keys from everything that leaves `app`.
+   */
+  readonly propertyIdHidden?: boolean;
   readonly taxCategoryId: Id<"TaxCategory"> | null;
   /** Deductible share in basis points, 0 to 10000, or null when not set. */
   readonly deductibleBp: number | null;
@@ -835,6 +841,12 @@ export interface TransactionRepo {
    * `personId`. Touches nothing else, `updatedAt` included. Returns how many rows it changed.
    */
   clearScopedPayees(personId: string): number;
+  /**
+   * Clears `property_id` on every split, whatever its transaction's account, that links the
+   * property `propertyId`. Touches nothing else, `updatedAt` included. Returns how many rows
+   * it changed. `leaveHousehold` nulls these before deleting the property row (AD-18).
+   */
+  clearPropertyLinks(propertyId: string): number;
   /**
    * Clears `transfer_group_id` on every transaction in group `groupId`, live or deleted, whatever
    * the viewer, touching nothing else (the caller audits the survivors it read first). Returns
@@ -1562,6 +1574,16 @@ export interface PropertyRepo {
    * with `accounts.findVisible` first — the scope rule guards reads, not this insert.
    */
   insert(row: PropertyRow): void;
+  /**
+   * Upkeep reads and writes for `leaveHousehold`, unscoped like `accounts.ownedBy`: the leave
+   * sweeps data no viewer may see. Properties anchored on this account — as their value
+   * account or as their loan account (AD-22).
+   */
+  listForAccount(accountId: Id<"Account">): readonly PropertyRow[];
+  /** Upkeep delete: one property row; splits linking it are cleared by the caller first. */
+  deleteRow(id: Id<"Property">): void;
+  /** Upkeep clear: properties loaning through this account keep their rows and null the link. */
+  clearLoanLink(accountId: Id<"Account">): void;
 }
 
 /** `budget`: category or group spending caps (AD-10, AD-22, CAP-4). */
