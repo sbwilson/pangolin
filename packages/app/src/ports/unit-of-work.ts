@@ -591,6 +591,24 @@ export interface FlowBreakdownRow {
 }
 
 /**
+ * One group of the property figures fold (story 14.8): every split linked to one property that
+ * `viewer` may see, summed by posting month, account, `flowKind` (AD-23) and category. `cents`
+ * is the raw signed sum of the split amounts — income and money in are positive, expenses and
+ * money out negative — so the fold decides what each row means; the category is named even when
+ * soft-deleted, and an uncategorised split has both category fields null.
+ */
+export interface PropertyMonthRow {
+  /** `YYYY-MM` of the split's transaction `postedOn`. */
+  readonly month: string;
+  /** The account the split's transaction belongs to. */
+  readonly accountId: string;
+  readonly flowKind: "income" | "expense" | "transfer" | "investing";
+  readonly categoryId: string | null;
+  readonly categoryName: string | null;
+  readonly cents: number;
+}
+
+/**
  * One qualifying merchant for the "Biggest little leaks" report: at least 4 visible expense
  * transactions and a median transaction expense amount <= $25 (2500 cents).
  */
@@ -744,6 +762,14 @@ export interface TransactionRepo {
    * first). The rows of a kind sum to that kind's `cashFlowTotals` figure. Throws without a viewer.
    */
   flowBreakdown(viewer: Viewer, today: string, range: DayRange): FlowBreakdownRow[];
+  /**
+   * Every split linked to property `propertyId` whose transaction `viewer` may see (pending or
+   * posted, live), grouped by posting month, account, `flowKind` and category — ordered by
+   * month, account, kind then category (nulls first). `propertyId` needs no visibility check:
+   * rows in accounts the viewer cannot see simply do not appear (AD-3, story 14.8). Throws
+   * without a viewer.
+   */
+  propertyMonths(viewer: Viewer, propertyId: string): PropertyMonthRow[];
   /**
    * The top five merchants by total spend in `range` with at least four visible expense
    * transactions and a median transaction expense amount of $25 or less (<= 2500 cents).
@@ -2353,6 +2379,7 @@ export interface ReadRepos {
     | "summarise"
     | "cashFlowTotals"
     | "flowBreakdown"
+    | "propertyMonths"
     | "merchantLeaks"
     | "sharedFigures"
     | "sumSplitCents"

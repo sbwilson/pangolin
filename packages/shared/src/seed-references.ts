@@ -142,6 +142,16 @@ export type SeedReferenceEvent =
       readonly effectiveFrom: string;
     }
   | {
+      readonly type: "loan.interest-entry.created";
+      readonly account: string;
+      /** `YYYY-MM-DD`, never before the loan's `startOn`. */
+      readonly periodStart: string;
+      /** `YYYY-MM-DD`, after `periodStart`; no period entered earlier shares a day with it. */
+      readonly periodEnd: string;
+      /** The interest figure off the statement: non-negative cents. */
+      readonly interestCents: number;
+    }
+  | {
       readonly type: "property.created";
       readonly key: string;
       /** The key of the `property`-type value account. */
@@ -181,6 +191,11 @@ export interface SeedKnown {
    * `effectiveFrom` days of the rate changes recorded so far.
    */
   readonly loanTerms: Map<string, { startOn: string; rates: Set<string> }>;
+  /**
+   * The interest periods entered so far on each account key (story 14.8): none may share a
+   * day with another, the check the `addLoanInterestEntry` use case runs.
+   */
+  readonly loanInterestEntries: Map<string, { periodStart: string; periodEnd: string }[]>;
 }
 
 export function emptySeedKnown(): SeedKnown {
@@ -200,6 +215,7 @@ export function emptySeedKnown(): SeedKnown {
     goalRules: new Set(),
     properties: new Set(),
     loanTerms: new Map(),
+    loanInterestEntries: new Map(),
   };
 }
 
@@ -416,6 +432,47 @@ export function checkSeedReferences(event: SeedReferenceEvent, known: SeedKnown)
           );
         }
         terms.rates.add(event.effectiveFrom);
+      }
+      break;
+    }
+    case "loan.interest-entry.created": {
+      const terms = known.loanTerms.get(event.account);
+      if (terms === undefined) {
+        bad(`interest entered for "${event.account}", which has no loan terms`);
+      } else {
+        if (event.periodStart < terms.startOn) {
+          bad(
+            `the interest period from ${event.periodStart} is before the loan starts on ${terms.startOn}`,
+          );
+        }
+      }
+      if (terms !== undefined && terms.rates.size === 0) {
+        bad(`interest entered for "${event.account}", which has no rate change to apply`);
+      }
+      if (!Number.isInteger(event.interestCents) || event.interestCents < 0) {
+        bad("entered interest must be non-negative whole cents");
+      }
+      const entered = known.loanInterestEntries.get(event.account) ?? [];
+      for (const period of entered) {
+        // The `addLoanInterestEntry` guard's own rule: a shared boundary day is an overlap.
+        if (event.periodStart <= period.periodEnd && period.periodStart <= event.periodEnd) {
+          bad(
+            `the interest period ${event.periodStart}..${event.periodEnd} overlaps ${period.periodStart}..${period.periodEnd}`,
+          );
+        }
+      }
+      // The period is recorded only when the event raised no problem at all: a period refused
+      // for any reason — bad order, no terms, no rate change, bad cents — is no fact about the
+      // loan, and recording it would hand a phantom overlap to a later, clean event.
+      if (event.periodEnd <= event.periodStart) {
+        bad(
+          `the interest period ${event.periodStart}..${event.periodEnd} must end after it starts`,
+        );
+      } else if (problems.length === 0) {
+        known.loanInterestEntries.set(event.account, [
+          ...entered,
+          { periodStart: event.periodStart, periodEnd: event.periodEnd },
+        ]);
       }
       break;
     }

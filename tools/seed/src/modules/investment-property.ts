@@ -1,5 +1,6 @@
 // The story-14.7 investment property (AD-15): a `property`-type value account wholly owned by
-// person A, a dedicated `home_loan` with hand-checkable terms and one rate change, and monthly
+// person A, a dedicated `home_loan` with hand-checkable terms and its two rate changes (the
+// starting rate at `startOn`, today's rate from 2026-01-15), and monthly
 // rent (income) plus cost transactions whose splits link to the property. The walk is pinned:
 // rent $2,500.00 a month, repayment $3,500.00 a month, interest balance × rate ÷ 1200 rounded
 // half-even — the same arithmetic as `mortgageSchedule`, which the seed package cannot import.
@@ -7,6 +8,7 @@ import { Decimal } from "@pangolin/shared";
 import { Temporal } from "@pangolin/shared/temporal";
 import type { SeedModule } from "../module.ts";
 import type {
+  LoanInterestEntryCreatedEvent,
   LoanRateChangeCreatedEvent,
   LoanTermsSetEvent,
   PropertyCreatedEvent,
@@ -90,6 +92,7 @@ export const investmentProperty: SeedModule = {
       | PropertyCreatedEvent
       | LoanTermsSetEvent
       | LoanRateChangeCreatedEvent
+      | LoanInterestEntryCreatedEvent
       | TransactionCreatedEvent
     )[] = [
       {
@@ -116,12 +119,39 @@ export const investmentProperty: SeedModule = {
         repaymentCents: MONTHLY_REPAYMENT_CENTS,
         repaymentCadence: "monthly",
       },
+      // The convention (loans/loan-schedule.ts, and the tracer in home-loan.ts): the starting
+      // rate is itself a rate change at `startOn`. Without it the schedule would project the
+      // 6.70% from day one and contradict the statements entered below, half of which the
+      // walk computes at 6.20%.
+      {
+        type: "loan.rate-change.created",
+        account: ACCOUNT_KEYS.investmentLoan,
+        effectiveFrom: PURCHASED_ON,
+        rate: START_RATE,
+      },
       {
         type: "loan.rate-change.created",
         account: ACCOUNT_KEYS.investmentLoan,
         effectiveFrom: RATE_CHANGE_ON,
         rate: TODAY_RATE,
       },
+      // The statement figures the property view reads (story 14.8): one entered period per
+      // walk step, the calendar month of the step, so the loan's entered interest matches its
+      // ledger to the cent. They ride right after the terms and rate, which the use case
+      // demands first, and share the ledger rows' `inWindow` gate: a step whose rows dropped
+      // out of the window ships no statement either.
+      ...loanWalk(world.today)
+        .steps.filter((step) => inWindow(w, Temporal.PlainDate.from(step.postedOn)))
+        .map((step): LoanInterestEntryCreatedEvent => {
+          const month = Temporal.PlainDate.from(step.postedOn).with({ day: 1 });
+          return {
+            type: "loan.interest-entry.created",
+            account: ACCOUNT_KEYS.investmentLoan,
+            periodStart: iso(month),
+            periodEnd: iso(month.add({ months: 1 }).subtract({ days: 1 })),
+            interestCents: step.interestCents,
+          };
+        }),
     ];
 
     let seq = 0;
@@ -270,6 +300,9 @@ export const investmentProperty: SeedModule = {
     const txns = events.filter(
       (e): e is TransactionCreatedEvent => e.type === "transaction.created",
     );
+    const entries = events.filter(
+      (e): e is LoanInterestEntryCreatedEvent => e.type === "loan.interest-entry.created",
+    );
     const movementOn = (account: string, where?: (t: TransactionCreatedEvent) => boolean): number =>
       txns
         .filter((t) => t.account === account && (where === undefined || where(t)))
@@ -287,6 +320,10 @@ export const investmentProperty: SeedModule = {
         costsTotalCents: movementOn(ACCOUNT_KEYS.investmentProperty, (t) => t.amountCents < 0),
         interestTotalCents: -movementOn(ACCOUNT_KEYS.investmentLoan, (t) => t.amountCents < 0),
         repaymentTotalCents: movementOn(ACCOUNT_KEYS.investmentLoan, (t) => t.amountCents > 0),
+        // The entered statement periods (story 14.8): one per walk step, summing to exactly
+        // the ledger's own interest, so the property figures read every month of the window.
+        interestEntryMonths: entries.length,
+        interestEnteredTotalCents: entries.reduce((sum, e) => sum + e.interestCents, 0),
         // What each account's snapshot chain ends at today: its opening plus this window's
         // movement (the snapshot module's own rule, restated here so the test can pin totals).
         valueClosingCents:

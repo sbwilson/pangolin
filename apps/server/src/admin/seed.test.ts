@@ -157,6 +157,9 @@ describe("applySeed", () => {
     expect(entities("tag")).toHaveLength(count("tag") as number);
     expect(entities("payee")).toHaveLength(count("payee") as number);
     expect(entities("property")).toHaveLength(count("property") as number);
+    // Story 14.8: the twelve entered interest periods arrive through `addLoanInterestEntry`,
+    // so each row carries its `create` audit (AD-1).
+    expect(entities("loan_interest_entry")).toHaveLength(count("loan_interest_entry") as number);
     expect(entities("transaction").filter((r) => r.action === "create")).toHaveLength(
       count('"transaction"') as number,
     );

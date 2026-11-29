@@ -380,6 +380,7 @@ export function createUnitOfWork(db: Db): UnitOfWork {
               summarise: repos.transactions.summarise,
               cashFlowTotals: repos.transactions.cashFlowTotals,
               flowBreakdown: repos.transactions.flowBreakdown,
+              propertyMonths: repos.transactions.propertyMonths,
               merchantLeaks: repos.transactions.merchantLeaks,
               sharedFigures: repos.transactions.sharedFigures,
               sumSplitCents: repos.transactions.sumSplitCents,

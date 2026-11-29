@@ -1018,6 +1018,7 @@ export type {
   PersonPreferenceRow,
   PersonRepo,
   PersonRow,
+  PropertyMonthRow,
   PropertyRepo,
   PropertyRow,
   ReadRepos,
@@ -1166,6 +1167,17 @@ export {
   type TransferMatch,
   type VisibleTransaction,
 } from "./ports/unit-of-work.ts";
+export {
+  type PropertyFigures,
+  type PropertyFyFigures,
+  type PropertyGearing,
+  type PropertyGearingLabel,
+  type PropertyMonthCost,
+  type PropertyMonthFigures,
+  type PropertyValuation,
+  propertyFigures,
+  ratioPermille,
+} from "./properties/figures.ts";
 export { hiddenLabel, redact } from "./redact.ts";
 export {
   REPORT_BY,

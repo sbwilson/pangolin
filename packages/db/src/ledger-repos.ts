@@ -12,6 +12,7 @@ import type {
   InstitutionRow,
   LeakMerchantRow,
   OwnedAccount,
+  PropertyMonthRow,
   SharedFigures,
   SplitRow,
   TransactionCursor,
@@ -596,6 +597,64 @@ function flowBreakdown(
 }
 
 /**
+ * Every split linked to property `propertyId` on a transaction `viewer` may see, summed in SQL
+ * per posting month, account, `flowKindSql` class (AD-23) and category, ordered by month,
+ * account, kind then category (nulls first). `liveVisibleTxn` does the scoping — no name is
+ * projected, so no `today` is needed; `category` is joined directly, so a soft-deleted category
+ * keeps its name. `cents` is the raw signed sum (story 14.8).
+ */
+function propertyMonths(orm: Orm, viewer: Viewer, propertyId: string): PropertyMonthRow[] {
+  const flows = orm
+    .select({
+      month: sql<string>`substr(${transaction.postedOn}, 1, 7)`.as("pm_month"),
+      accountId: sql<string>`${transaction.accountId}`.as("pm_account_id"),
+      kind: sql<string>`${flowKindSql(viewer)}`.as("pm_flow_kind"),
+      categoryId: sql<string | null>`${split.categoryId}`.as("pm_category_id"),
+      amount: sql<number>`${split.amountCents}`.as("pm_amount"),
+    })
+    .from(split)
+    .innerJoin(transaction, eq(transaction.id, split.transactionId))
+    .where(and(liveVisibleTxn(viewer), eq(split.propertyId, propertyId)))
+    .as("property_flows");
+  const rows = orm
+    .select({
+      month: flows.month,
+      accountId: flows.accountId,
+      kind: flows.kind,
+      categoryId: flows.categoryId,
+      categoryName: category.name,
+      cents: sql<number>`sum(${flows.amount})`,
+    })
+    .from(flows)
+    .leftJoin(category, eq(category.id, flows.categoryId))
+    .groupBy(
+      sql`${flows.month}`,
+      sql`${flows.accountId}`,
+      sql`${flows.kind}`,
+      sql`${flows.categoryId}`,
+    )
+    // Drop groups whose splits cancel to zero cents (a fee and its refund): `figures.ts`
+    // opens its window from these rows, and a zero-cent group would open a phantom month.
+    // `flowBreakdown` filters zero-cent rows instead, and keeps a zero-sum group as a row.
+    .having(sql`sum(${flows.amount}) <> 0`)
+    .orderBy(
+      sql`${flows.month}`,
+      sql`${flows.accountId}`,
+      sql`${flows.kind}`,
+      sql`${flows.categoryId}`,
+    )
+    .all();
+  return rows.map((r) => ({
+    month: r.month,
+    accountId: r.accountId,
+    flowKind: r.kind as PropertyMonthRow["flowKind"],
+    categoryId: r.categoryId ?? null,
+    categoryName: r.categoryName ?? null,
+    cents: Number(r.cents) || 0,
+  }));
+}
+
+/**
  * Top five qualifying merchant leaks in `range`: merchants with at least 4 visible expense
  * transactions and a median transaction expense amount <= $25. Grouped at the transaction
  * level so multi-split transactions count as single visits. Sorted by total spend descending,
@@ -1002,6 +1061,12 @@ export function createTransactionRepo(orm: Orm, check: () => void): TransactionR
       requireViewer(viewer, "flowBreakdown");
       check();
       return flowBreakdown(orm, viewer, today, range);
+    },
+
+    propertyMonths: (viewer, propertyId) => {
+      requireViewer(viewer, "propertyMonths");
+      check();
+      return propertyMonths(orm, viewer, propertyId);
     },
 
     merchantLeaks: (viewer, today, range) => {

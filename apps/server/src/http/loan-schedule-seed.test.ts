@@ -143,11 +143,17 @@ async function send(
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 
-const interestAuditRows = () =>
+// Story 14.8 seeds twelve entered interest periods on the investment loan, so these probes
+// scope to one loan — the tracer by default — to keep watching what happens on it alone.
+const interestAuditRows = (account = "Fortnightly home loan") =>
   db
-    .prepare("SELECT action FROM audit_log WHERE entity = 'loan_interest_entry' ORDER BY rowid")
+    .prepare(
+      `SELECT al.action FROM audit_log al
+       JOIN account a ON a.id = al.account_id
+       WHERE al.entity = 'loan_interest_entry' AND a.name = ? ORDER BY al.rowid`,
+    )
     .pluck()
-    .all() as string[];
+    .all(account) as string[];
 
 describe("GET /api/accounts/:id/loan-schedule on the seeded world", () => {
   const id = () => accountIdByName("Fortnightly home loan");
@@ -279,9 +285,11 @@ describe("GET /api/accounts/:id/loan-schedule on the seeded world", () => {
         n: number;
       };
     // One terms row per seeded loan (story 14.1's tracer, story 14.7's investment loan), and
-    // one rate change for the tracer plus one for the investment loan.
+    // two rate changes on each: the tracer's start-and-today pair, and the investment loan's
+    // 6.20% at `startOn` plus its 6.70% change (story 14.8 adds the starting row, so the
+    // schedule projection matches the entered statements).
     expect(count("loan_terms").n).toBe(2);
-    expect(count("loan_rate_change").n).toBe(3);
+    expect(count("loan_rate_change").n).toBe(4);
   });
 });
 

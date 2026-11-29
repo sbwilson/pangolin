@@ -93,7 +93,7 @@ describe("investment-property", () => {
     expect(out.expectations["investment-property.scheduleBalanceCents"]).toBe(53_258_706);
   });
 
-  it("sets its own terms on the investment loan, with one rate change", () => {
+  it("sets its own terms on the investment loan, with both rate changes", () => {
     const terms = of("loan.terms.set").filter((e) => e.account === ACCOUNT_KEYS.investmentLoan);
     expect(terms).toHaveLength(1);
     expect(terms[0]?.borrowedCents).toBe(DRAWN_CENTS);
@@ -101,7 +101,16 @@ describe("investment-property", () => {
     const changes = of("loan.rate-change.created").filter(
       (e) => e.account === ACCOUNT_KEYS.investmentLoan,
     );
+    // The starting rate rides at `startOn` (the schedule's convention), so the projection
+    // reads 6.20% until 2026-01-15 — the rates the entered statements were walked at.
     expect(changes).toEqual([
+      {
+        type: "loan.rate-change.created",
+        module: "investment-property",
+        account: ACCOUNT_KEYS.investmentLoan,
+        effectiveFrom: "2025-06-20",
+        rate: "6.20",
+      },
       {
         type: "loan.rate-change.created",
         module: "investment-property",
@@ -110,6 +119,30 @@ describe("investment-property", () => {
         rate: "6.70",
       },
     ]);
+  });
+
+  it("enters one statement period per walk step, matching the ledger to the cent", () => {
+    // Story 14.8: the property figures read entered interest only, so the seed enters the
+    // walk's twelve in-window months, each period the calendar month of its step.
+    const entries = of("loan.interest-entry.created").filter(
+      (e) => e.account === ACCOUNT_KEYS.investmentLoan,
+    );
+    expect(entries).toHaveLength(12);
+    expect(entries[0]).toEqual({
+      type: "loan.interest-entry.created",
+      module: "investment-property",
+      account: ACCOUNT_KEYS.investmentLoan,
+      periodStart: "2025-07-01",
+      periodEnd: "2025-07-31",
+      interestCents: 279_000,
+    });
+    expect(entries.at(-1)).toMatchObject({
+      periodStart: "2026-06-01",
+      periodEnd: "2026-06-30",
+      interestCents: 297_653,
+    });
+    expect(out.expectations["investment-property.interestEntryMonths"]).toBe(12);
+    expect(out.expectations["investment-property.interestEnteredTotalCents"]).toBe(3_458_706);
   });
 
   it("serialises identically on every run", () => {

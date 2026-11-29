@@ -2466,12 +2466,144 @@ function scenario(
     throws(() => r.properties.get(undefined as never, propA)),
     throws(() => r.properties.listVisible(undefined as never)),
   ]);
+
+  // The property figures fold (story 14.8): property-linked splits on two accounts across the
+  // FY boundary, grouped by month, account, kind and category — the value account's rows carry
+  // rent (income) and costs (expense, one uncategorised), the loan account's a repayment (in)
+  // and an interest charge (out). Accounts and categories are labelled so the transcript pins
+  // the fold itself, not the sequential ids.
+  const grpRent = newId<"CategoryGroup">();
+  const grpCost = newId<"CategoryGroup">();
+  const grpTransfer = newId<"CategoryGroup">();
+  const catRent = newId<"Category">();
+  const catCost = newId<"Category">();
+  const catContribute = newId<"Category">();
+  tx((r) => {
+    r.categoryGroups.insert({
+      id: grpRent,
+      name: "Property income",
+      kind: "income",
+      sort: 21,
+      createdAt: T,
+      updatedAt: T,
+    });
+    r.categoryGroups.insert({
+      id: grpCost,
+      name: "Property costs",
+      kind: "expense",
+      sort: 22,
+      createdAt: T,
+      updatedAt: T,
+    });
+    r.categoryGroups.insert({
+      id: grpTransfer,
+      name: "Property transfers",
+      kind: "transfer",
+      sort: 23,
+      createdAt: T,
+      updatedAt: T,
+    });
+    r.categories.insert({ ...category(catRent, "Rental income"), groupId: grpRent });
+    r.categories.insert({ ...category(catCost, "Agent fees"), groupId: grpCost });
+    r.categories.insert({ ...category(catContribute, "Owner contribution"), groupId: grpTransfer });
+  });
+  const propTxn = (
+    accountId: Id<"Account">,
+    description: string,
+    postedOn: string,
+    amountCents: number,
+  ): TransactionRow => txn(accountId, description, { postedOn, amountCents });
+  tx((r) => {
+    const rows: [TransactionRow, Partial<SplitRow>][] = [
+      [
+        propTxn(valShared, "prop rent", "2026-06-05", 250000),
+        { amountCents: 250000, categoryId: catRent, propertyId: propA },
+      ],
+      [
+        propTxn(valShared, "prop agent fee", "2026-07-05", -41000),
+        { amountCents: -41000, categoryId: catCost, propertyId: propA },
+      ],
+      [
+        propTxn(valShared, "prop uncategorised", "2026-07-06", -900),
+        { amountCents: -900, propertyId: propA },
+      ],
+      [
+        propTxn(loanPrivA, "prop repayment", "2026-06-20", 350000),
+        { amountCents: 350000, categoryId: catCost, propertyId: propA },
+      ],
+      [
+        propTxn(loanPrivA, "prop interest", "2026-06-20", -2991),
+        { amountCents: -2991, categoryId: catCost, propertyId: propA },
+      ],
+      [
+        propTxn(valPrivB, "prop B rent", "2026-06-05", 250000),
+        { amountCents: 250000, categoryId: catRent, propertyId: propB },
+      ],
+      // A contribution and its refund, same month, account, kind and category: the fold
+      // drops the zero-sum group rather than opening phantom month 2026-05 with a zero-cent
+      // figure (`propertyMonths` drops such groups whole; `flowBreakdown` filters zero rows).
+      [
+        propTxn(valShared, "prop contribution", "2026-05-04", 12000),
+        { amountCents: 12000, categoryId: catContribute, propertyId: propA },
+      ],
+      [
+        propTxn(valShared, "prop contribution refund", "2026-05-18", -12000),
+        { amountCents: -12000, categoryId: catContribute, propertyId: propA },
+      ],
+    ];
+    for (const [row, over] of rows) {
+      r.transactions.insert(row, [split(row.id, { amountCents: row.amountCents, ...over })]);
+    }
+  });
+  const foldMonths = (
+    rows: {
+      month: string;
+      accountId: string;
+      flowKind: string;
+      categoryName: string | null;
+      cents: number;
+    }[],
+  ) =>
+    rows
+      .map((x) => [
+        x.month,
+        x.accountId === valShared ? "value" : x.accountId === loanPrivA ? "loan" : "other",
+        x.flowKind,
+        x.categoryName,
+        x.cents,
+      ])
+      // Labelled, then re-sorted on the labels (nulls first, like the method): the raw rows
+      // arrive ordered by account id, which does not match the labels' alphabetical order.
+      .sort((a, b) => {
+        const x = a
+          .slice(0, 4)
+          .map((v) => v ?? "")
+          .join("|");
+        const y = b
+          .slice(0, 4)
+          .map((v) => v ?? "")
+          .join("|");
+        return x === y ? 0 : x < y ? -1 : 1;
+      });
+  out["property.months"] = tx((r) => [
+    foldMonths(r.transactions.propertyMonths(asA, propA)),
+    foldMonths(r.transactions.propertyMonths(asB, propA)),
+    foldMonths(r.transactions.propertyMonths(system, propA)),
+    foldMonths(r.transactions.propertyMonths(system, propB)),
+  ]);
+  out["property.monthsMissingViewer"] = tx((r) => [
+    throws(() => r.transactions.propertyMonths(undefined as never, propA)),
+  ]);
   softDeleteAccount(loanPrivA);
   out["property.afterLoanDeleted"] = tx((r) => [
     r.properties.get(asA, propA),
     r.properties.listVisible(asA).map((p) => p.id),
     r.properties.listVisible(system).map((p) => p.id),
   ]);
+  // The loan account is gone: A no longer sees its rows, only the value account's.
+  out["property.monthsAfterLoanDeleted"] = tx((r) =>
+    foldMonths(r.transactions.propertyMonths(asA, propA)),
+  );
 
   return out;
 }
@@ -2517,6 +2649,40 @@ describe("ledger and classification schema on SQLite", () => {
     expect(propertyReads[3]).toBe(propertyReads[5][0]);
     // Deleting A's loan account hides A's property: the most restrictive scope, live-checked.
     expect(out["property.afterLoanDeleted"]).toEqual([undefined, [], [propertyReads[3]]]);
+    // The figures fold (story 14.8): month, account, kind and category in order, raw signed
+    // cents. A sees its own loan account's rows; B sees only the shared value account's; the
+    // system's fold of propA sees both accounts, and B's private value account only appears in
+    // propB's fold. Nulls (categories) sort first.
+    expect(out["property.months"]).toEqual([
+      [
+        ["2026-06", "loan", "expense", "Agent fees", -2991],
+        ["2026-06", "loan", "income", "Agent fees", 350000],
+        ["2026-06", "value", "income", "Rental income", 250000],
+        ["2026-07", "value", "expense", null, -900],
+        ["2026-07", "value", "expense", "Agent fees", -41000],
+      ],
+      [
+        ["2026-06", "value", "income", "Rental income", 250000],
+        ["2026-07", "value", "expense", null, -900],
+        ["2026-07", "value", "expense", "Agent fees", -41000],
+      ],
+      [
+        ["2026-06", "loan", "expense", "Agent fees", -2991],
+        ["2026-06", "loan", "income", "Agent fees", 350000],
+        ["2026-06", "value", "income", "Rental income", 250000],
+        ["2026-07", "value", "expense", null, -900],
+        ["2026-07", "value", "expense", "Agent fees", -41000],
+      ],
+      [["2026-06", "other", "income", "Rental income", 250000]],
+    ]);
+    expect(out["property.monthsMissingViewer"]).toEqual(["TypeError"]);
+    // The fold scopes by account, not by the property row: with the loan account deleted the
+    // property itself is hidden (checked above) while its value account's rows still fold.
+    expect(out["property.monthsAfterLoanDeleted"]).toEqual([
+      ["2026-06", "value", "income", "Rental income", 250000],
+      ["2026-07", "value", "expense", null, -900],
+      ["2026-07", "value", "expense", "Agent fees", -41000],
+    ]);
     expect(out["reviewItem.unknownAccount"]).toBe("error:FOREIGN KEY");
     expect(out["reviewItem.knownAccount"]).toBe(true);
     expect(out["group.members.beforeDelete"]).toEqual([

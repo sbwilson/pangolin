@@ -434,6 +434,23 @@ export interface LoanRateChangeCreatedEvent {
 }
 
 /**
+ * One statement period of entered interest on a loan (story 14.8); the figures the property
+ * view reads. Applied through `loans.addLoanInterestEntry`, so the audit row rides along (AD-1).
+ * The world itself tracks nothing: the entry is a fact about the loan, not a moving part of it.
+ */
+export interface LoanInterestEntryCreatedEvent {
+  readonly type: "loan.interest-entry.created";
+  /** The key of the loan account, whose terms an earlier event set. */
+  readonly account: string;
+  /** `YYYY-MM-DD`, never before the loan's `startOn`. */
+  readonly periodStart: string;
+  /** `YYYY-MM-DD`, after `periodStart`; no other period on the loan shares a day with it. */
+  readonly periodEnd: string;
+  /** The interest figure off the statement: non-negative cents. */
+  readonly interestCents: number;
+}
+
+/**
  * Adds a property. Applied through the property repository (story 14.7): no use case creates
  * one yet, so the loader inserts the row and audits it as a `create`.
  */
@@ -462,6 +479,7 @@ export type SeedEvent =
   | GoalRuleCreatedEvent
   | LoanTermsSetEvent
   | LoanRateChangeCreatedEvent
+  | LoanInterestEntryCreatedEvent
   | PropertyCreatedEvent;
 
 /** An event as it appears in the seed output: stamped with the module that emitted it. */
@@ -564,6 +582,9 @@ function cloneKnown(k: SeedKnown): SeedKnown {
         account,
         { startOn: terms.startOn, rates: new Set(terms.rates) },
       ]),
+    ),
+    loanInterestEntries: new Map(
+      [...k.loanInterestEntries].map(([account, periods]) => [account, [...periods]]),
     ),
     properties: new Set(k.properties),
   };
@@ -785,6 +806,7 @@ export function applyEvents(world: World, events: readonly SeedEvent[]): World {
       case "balance.recorded":
       case "transaction.name-hidden":
       case "transfer.grouped":
+      case "loan.interest-entry.created":
         break;
     }
   }

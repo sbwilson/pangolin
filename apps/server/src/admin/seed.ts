@@ -4,6 +4,7 @@ import {
   ACCOUNT_TYPES,
   type AccountSeedInfo,
   AppError,
+  addLoanInterestEntry,
   addLoanRateChange,
   type Clock,
   checkSeedReferences,
@@ -313,6 +314,17 @@ const EVENT_SCHEMAS = {
     /** A decimal-string percent; the use case refuses anything else when it applies. */
     rate: z.string().min(1),
   }),
+  "loan.interest-entry.created": z.strictObject({
+    type: z.literal("loan.interest-entry.created"),
+    module: moduleName,
+    account: key,
+    /** `YYYY-MM-DD`, never before the loan's `startOn`. */
+    periodStart: dateString,
+    /** `YYYY-MM-DD`, after `periodStart`, sharing no day with another period. */
+    periodEnd: dateString,
+    /** The interest figure off the statement: non-negative cents. */
+    interestCents: z.number().int().nonnegative(),
+  }),
   "property.created": z.strictObject({
     type: z.literal("property.created"),
     module: moduleName,
@@ -484,6 +496,7 @@ function checkReferences(event: SeedEvent, known: SeedKnown, at: string): string
       break;
     case "loan.terms.set":
     case "loan.rate-change.created":
+    case "loan.interest-entry.created":
     case "property.created":
       // Only the shared reference rules apply to these.
       break;
@@ -936,6 +949,16 @@ function applyEvents(
           accountId: accounts[event.account] as string,
           effectiveFrom: event.effectiveFrom,
           rate: event.rate,
+        });
+        break;
+      case "loan.interest-entry.created":
+        // Story 14.8: the statement figure goes through the use case, never a raw insert,
+        // so the `loan_interest_entry` audit row rides along (AD-1).
+        addLoanInterestEntry(ctx, {
+          accountId: accounts[event.account] as string,
+          periodStart: event.periodStart,
+          periodEnd: event.periodEnd,
+          interestCents: event.interestCents,
         });
         break;
       case "property.created": {

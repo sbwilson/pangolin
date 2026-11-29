@@ -58,6 +58,21 @@ const rateChange = (effectiveFrom: string, account = "mortgage"): SeedReferenceE
   account,
   effectiveFrom,
 });
+const interestEntry = (
+  over: Partial<{
+    account: string;
+    periodStart: string;
+    periodEnd: string;
+    interestCents: number;
+  }> = {},
+): SeedReferenceEvent => ({
+  type: "loan.interest-entry.created",
+  account: "mortgage",
+  periodStart: "2026-02-01",
+  periodEnd: "2026-02-28",
+  interestCents: 100_000,
+  ...over,
+});
 const loan: SeedReferenceEvent = typedAccount("mortgage", "home_loan");
 
 describe("checkSeedReferences", () => {
@@ -308,5 +323,76 @@ describe("checkSeedReferences", () => {
     expect(
       last(...world, loan, terms(), rateChange("2026-02-01"), rateChange("2026-02-01")),
     ).toEqual(['the loan "mortgage" already has a rate change effective 2026-02-01']);
+  });
+
+  it("checks loan.interest-entry.created as the use case guards it", () => {
+    const termsAndRate: SeedReferenceEvent[] = [loan, terms(), rateChange("2026-02-01")];
+    // Terms alone are not enough: the use case refuses a loan with no rate change to price.
+    expect(last(...world, loan, terms(), interestEntry())).toEqual([
+      'interest entered for "mortgage", which has no rate change to apply',
+    ]);
+    // Whole months back to back share no day, so they pass.
+    expect(
+      last(
+        ...world,
+        ...termsAndRate,
+        interestEntry({ periodStart: "2026-01-15", periodEnd: "2026-01-31" }),
+        interestEntry(),
+      ),
+    ).toEqual([]);
+    // A shared boundary day is an overlap, exactly as `addLoanInterestEntry` refuses it.
+    expect(
+      last(
+        ...world,
+        ...termsAndRate,
+        interestEntry(),
+        interestEntry({ periodStart: "2026-02-28", periodEnd: "2026-03-31" }),
+      ),
+    ).toEqual(["the interest period 2026-02-28..2026-03-31 overlaps 2026-02-01..2026-02-28"]);
+    // A period ending on or before it starts is refused and not recorded, so it cannot
+    // cascade a spurious overlap onto the next event, which stands on its own clean.
+    expect(
+      last(
+        ...world,
+        ...termsAndRate,
+        interestEntry({ periodStart: "2026-06-10", periodEnd: "2026-06-01" }),
+      ),
+    ).toEqual(["the interest period 2026-06-10..2026-06-01 must end after it starts"]);
+    expect(
+      last(
+        ...world,
+        ...termsAndRate,
+        interestEntry({ periodStart: "2026-06-10", periodEnd: "2026-06-01" }),
+        interestEntry({ periodStart: "2026-03-01", periodEnd: "2026-05-31" }),
+      ),
+    ).toEqual([]);
+    // A rejected period that is otherwise well ordered records nothing either: the second
+    // event touches only that phantom period, and reports nothing.
+    expect(
+      last(
+        ...world,
+        ...termsAndRate,
+        interestEntry({ periodStart: "2026-03-01", periodEnd: "2026-03-31", interestCents: -5 }),
+      ),
+    ).toEqual(["entered interest must be non-negative whole cents"]);
+    expect(
+      last(
+        ...world,
+        ...termsAndRate,
+        interestEntry({ periodStart: "2026-03-01", periodEnd: "2026-03-31", interestCents: -5 }),
+        interestEntry({ periodStart: "2026-03-15", periodEnd: "2026-04-30" }),
+      ),
+    ).toEqual([]);
+    // Before the loan starts and negative cents, each named once.
+    expect(
+      last(
+        ...world,
+        ...termsAndRate,
+        interestEntry({ periodStart: "2026-01-01", periodEnd: "2026-01-14", interestCents: -1 }),
+      ),
+    ).toEqual([
+      "the interest period from 2026-01-01 is before the loan starts on 2026-01-15",
+      "entered interest must be non-negative whole cents",
+    ]);
   });
 });

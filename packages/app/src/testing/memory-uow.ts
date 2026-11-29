@@ -84,6 +84,7 @@ import type {
   PersonRow,
   PlanningSettingRepo,
   PlanningSettingRow,
+  PropertyMonthRow,
   PropertyRepo,
   PropertyRow,
   RecoveryBundleRow,
@@ -2039,6 +2040,48 @@ function transactionRepo(working: MemoryState, check: () => void): TransactionRe
             nullsFirst(x.categoryId, y.categoryId) ||
             nullsFirst(x.payeeId, y.payeeId),
         );
+    },
+    propertyMonths: (viewer, propertyId) => {
+      requireViewer(viewer);
+      check();
+      const sums = new Map<string, PropertyMonthRow>();
+      for (const row of visibleRows(viewer)) {
+        const month = row.postedOn.slice(0, 7);
+        for (const s of working.splits.filter((x) => x.transactionId === row.id)) {
+          if (s.propertyId !== propertyId) continue;
+          const kind = splitFlowKindFor(working, viewer, row, s);
+          const key = JSON.stringify([month, row.accountId, kind, s.categoryId]);
+          const before = sums.get(key);
+          const cat =
+            s.categoryId === null
+              ? undefined
+              : working.categories.find((c) => c.id === s.categoryId);
+          sums.set(key, {
+            month,
+            accountId: row.accountId,
+            flowKind: kind,
+            categoryId: s.categoryId,
+            categoryName: cat?.name ?? null,
+            cents: (before?.cents ?? 0) + s.amountCents,
+          });
+        }
+      }
+      const nullsFirst = (x: string | null, y: string | null) =>
+        x === y ? 0 : x === null ? -1 : y === null ? 1 : byText(x, y);
+      return (
+        [...sums.values()]
+          .map((r) => ({ ...r, cents: r.cents || 0 }))
+          // Match the SQL's `HAVING sum(...) <> 0`: a group whose splits cancel to zero cents
+          // is no figure, and must not open a phantom month in the property's window.
+          .filter((r) => r.cents !== 0)
+          .sort(
+            (x, y) =>
+              byText(x.month, y.month) ||
+              byText(x.accountId, y.accountId) ||
+              byText(x.flowKind, y.flowKind) ||
+              nullsFirst(x.categoryId, y.categoryId),
+          )
+      );
     },
     merchantLeaks: (viewer, today, range) => {
       requireViewer(viewer);
@@ -4527,6 +4570,7 @@ export function memoryUnitOfWork(
           summarise: transactionRepo(uow.state, check).summarise,
           cashFlowTotals: transactionRepo(uow.state, check).cashFlowTotals,
           flowBreakdown: transactionRepo(uow.state, check).flowBreakdown,
+          propertyMonths: transactionRepo(uow.state, check).propertyMonths,
           merchantLeaks: transactionRepo(uow.state, check).merchantLeaks,
           sharedFigures: transactionRepo(uow.state, check).sharedFigures,
           sumSplitCents: transactionRepo(uow.state, check).sumSplitCents,
