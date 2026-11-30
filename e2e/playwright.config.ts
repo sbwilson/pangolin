@@ -48,6 +48,7 @@ export default defineConfig({
             "import.spec.ts",
             "pdf-import.spec.ts",
             "forecast.spec.ts",
+            "loans-property-journey.spec.ts",
           ],
           dependencies: ["auth"],
           use: chrome,
@@ -77,10 +78,13 @@ export default defineConfig({
         // its own account, and accepts its own suggestions, so the inbox is clean again after it.
         // loan-rate-change-proposal.spec too: it needs the `llm` profile, adds its own loan
         // account with an unreadable line, and confirms its proposal away before axe runs.
+        // loans-property-journey.spec runs here as well: it writes its "Journey home loan"
+        // and leaves it in the world (no delete API), so it goes after reports, before axe.
         {
           name: "accounts",
           testMatch: [
             "accounts.spec.ts",
+            "loans-property-journey.spec.ts",
             "categorise.spec.ts",
             "loan-rate-change-proposal.spec.ts",
             "import.spec.ts",

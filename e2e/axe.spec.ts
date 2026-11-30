@@ -784,6 +784,58 @@ test.describe("WCAG 2.2 AA accessibility audit", () => {
       }
     });
 
+    // Ticket 12: Loan detail joins the audit. The loan is the first `home_loan` whose schedule
+    // the projection can walk (the pick accounts.spec.ts uses), never a hardcoded name.
+    test(`/accounts/:id (loan) in ${mode} mode passes WCAG 2.2 AA audit`, async ({
+      browser,
+      cspViolations,
+    }) => {
+      const storageState = await alexSession(browser);
+      const context = await browser.newContext({
+        colorScheme: mode,
+        ...(storageState ? { storageState } : {}),
+      });
+      try {
+        await watchCsp(context, cspViolations);
+        await context.addInitScript(
+          ({ m }: { m: string }) => {
+            try {
+              localStorage.setItem("pangolin_mode", m);
+            } catch {}
+          },
+          { m: mode },
+        );
+        const page = await context.newPage();
+        const res = await page.request.get("/api/accounts");
+        expect(res.status()).toBe(200);
+        const accounts = ((await res.json()) as { accounts: { id: string; type: string }[] })
+          .accounts;
+        let loanId: string | undefined;
+        for (const candidate of accounts.filter((a) => a.type === "home_loan")) {
+          const schedule = await page.request.get(`/api/accounts/${candidate.id}/loan-schedule`);
+          if (((await schedule.json()) as { schedule: unknown }).schedule !== null) {
+            loanId = candidate.id;
+            break;
+          }
+        }
+        if (loanId === undefined) throw new Error("Expected a loan with terms and a schedule");
+
+        await page.goto(`/accounts/${loanId}`);
+        await page.waitForLoadState("domcontentloaded");
+        await expect(page.getByTestId("loan-balance-card")).toBeVisible();
+
+        await setMode(page, mode);
+
+        const violations = await auditPage(page);
+        expect(
+          violations,
+          `Violations on Loan detail (${mode}): ${JSON.stringify(violations, null, 2)}`,
+        ).toEqual([]);
+      } finally {
+        await context.close();
+      }
+    });
+
     // Story 14.9: Property detail, opened through the property list rather than data.accounts.
     test(`/accounts/:id (property) in ${mode} mode passes WCAG 2.2 AA audit`, async ({
       browser,
@@ -1052,6 +1104,57 @@ test.describe("WCAG 1.4.10 320 px reflow audit", () => {
       expect(
         violations,
         `Violations on Property detail at 320 px reflow: ${JSON.stringify(violations, null, 2)}`,
+      ).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  // Ticket 12: Loan detail is dynamic too — its id comes from the API, the same first
+  // `home_loan` with a walkable schedule the AA audit picks.
+  test(`/accounts/:id (loan) at 320 px width reflows with zero horizontal scroll and passes WCAG 2.2 AA audit`, async ({
+    browser,
+    cspViolations,
+  }) => {
+    const storageState = await alexSession(browser);
+    const context = await browser.newContext({
+      viewport: { width: 320, height: 800 },
+      ...(storageState ? { storageState } : {}),
+    });
+    try {
+      await watchCsp(context, cspViolations);
+      const page = await context.newPage();
+      const res = await page.request.get("/api/accounts");
+      expect(res.status()).toBe(200);
+      const accounts = ((await res.json()) as { accounts: { id: string; type: string }[] })
+        .accounts;
+      let loanId: string | undefined;
+      for (const candidate of accounts.filter((a) => a.type === "home_loan")) {
+        const schedule = await page.request.get(`/api/accounts/${candidate.id}/loan-schedule`);
+        if (((await schedule.json()) as { schedule: unknown }).schedule !== null) {
+          loanId = candidate.id;
+          break;
+        }
+      }
+      if (loanId === undefined) throw new Error("Expected a loan with terms and a schedule");
+
+      await page.goto(`/accounts/${loanId}`);
+      await page.waitForLoadState("domcontentloaded");
+      await expect(page.getByTestId("loan-balance-card")).toBeVisible();
+
+      const overflow = await page.evaluate(() => ({
+        scrollWidth: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
+        clientWidth: document.documentElement.clientWidth,
+      }));
+      expect(
+        overflow.scrollWidth,
+        `Horizontal scroll overflow on Loan detail at 320 px (scrollWidth: ${overflow.scrollWidth}, clientWidth: ${overflow.clientWidth})`,
+      ).toBeLessThanOrEqual(overflow.clientWidth);
+
+      const violations = await auditPage(page);
+      expect(
+        violations,
+        `Violations on Loan detail at 320 px reflow: ${JSON.stringify(violations, null, 2)}`,
       ).toEqual([]);
     } finally {
       await context.close();
