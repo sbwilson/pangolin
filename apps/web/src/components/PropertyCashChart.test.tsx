@@ -77,7 +77,7 @@ describe("propertyCashAriaLabel", () => {
 
 describe("PropertyCashChart", () => {
   it("toggles to the months table and renders missing states there", async () => {
-    render(<PropertyCashChart months={months} rentColor="#000000" />);
+    const { container } = render(<PropertyCashChart months={months} rentColor="#000000" />);
     expect(screen.getByText("Rent in, costs out")).toBeTruthy();
     expect(screen.getByText("Loan interest (entered from statements)")).toBeTruthy();
     await userEvent.click(screen.getByTestId("property-cash-view-toggle"));
@@ -85,5 +85,9 @@ describe("PropertyCashChart", () => {
     // The July gap stands as "missing" in two columns, never as $0.
     expect(screen.getAllByText("missing")).toHaveLength(2);
     expect(screen.getByText("May 26")).toBeTruthy();
+    // Story 14.11 CI fix: the table scrolls at 320 px, so its region must be
+    // keyboard-reachable (axe scrollable-region-focusable).
+    const scrollContainer = container.querySelector(".overflow-x-auto");
+    expect(scrollContainer?.getAttribute("tabIndex")).toBe("0");
   });
 });

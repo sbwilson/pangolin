@@ -209,7 +209,10 @@ export function PropertyCashTable({
   readonly months: readonly PropertyMonthFiguresView[];
 }) {
   return (
-    <div className="mt-2 overflow-x-auto">
+    // Story 14.11 CI fix: at 320 px this table really scrolls, so the region must be
+    // keyboard-reachable (axe scrollable-region-focusable).
+    // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable region needs keyboard access (WCAG 2.1.1)
+    <section className="mt-2 overflow-x-auto" tabIndex={0} aria-label="Property cash, scrollable">
       <table className="w-full border-collapse text-sm tabular-nums">
         <caption className="sr-only">Rent, interest, costs and net cash by month</caption>
         <thead>
@@ -257,7 +260,7 @@ export function PropertyCashTable({
           ))}
         </tbody>
       </table>
-    </div>
+    </section>
   );
 }
 
