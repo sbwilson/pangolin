@@ -642,7 +642,7 @@ describe("the route manifest", () => {
       "GET /api/x: exempt entries need a written reason",
     ]);
     const gaps = personEntries().flatMap((entry) => entry.knownGaps ?? []);
-    expect(gaps).toHaveLength(2);
+    expect(gaps).toHaveLength(3);
   });
 });
 

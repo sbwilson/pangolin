@@ -1,0 +1,238 @@
+{
+  "httpStatus": 200,
+  "response": {
+    "id": "chatcmpl-9uir93eqe8bq05lhbvum",
+    "object": "chat.completion",
+    "created": 1796023606,
+    "model": "Qwen3.8-Flash-Next-UD-Q4_K_XL",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "reasoning_content": "We need answer user's request. Need produce JSON only matching schema. Now analyze rows.\n\nInput rows:\n[0] Raw statement row: \"VARIABLE RATE CHANGE 5.99% EFF 01/11\" (failure reason: unparseable amount)\n[1] Raw statement row: \"10/11 CORNERS CORNER ST -42.50\"\n\nNeed interpret into proposals. Row 0 rate_change rate 5.99, effectiveFrom 01/11? Statement home loan likely month/day? \"EFF 01/11\" likely effective 1 November? Or January 11? Need infer year implied by statement. There is no statement date given except row 1 \"10/11\" maybe date. Could be 10/11 (Oct 11 or Nov 10 depending format). We need valid ISO postedOn for transaction. Guidelines year implied by statement. Need infer? If row 1 posted 10/11. Maybe statement date? Could be October 11? Common formats? The raw row \"10/11\" probably date, transaction. Could be DD/MM? If statement from bank maybe MM/DD? Let's think. Row 0 \"EFF 01/11\" if same format, effective Jan 11 if MM/DD? But variable rate changes often effective Nov 1? \"01/11\" could be 1 November in DD/MM. Transaction \"10/11\" could 10 November. Could be statement rows in DD/MM. But schema requires postedOn YYYY-MM-DD. Need choose year. No year given. \"year implied by the statement\" but no statement metadata. We need choose likely current? Could be unspecified; but required non-null? Schema allows null? It has postedOn nullable? type string null, required properties can be null? Yes required fields but can be null. But guidelines include ISO date. If year unknown maybe choose current year? Need be careful. The instruction says effectiveFrom YYYY-MM-DD, the year implied by the statement. But no statement date. Could infer row 1 \"10/11\" and row 0 \"EFF 01/11\" maybe from November? Maybe statement year not given, perhaps current 2026? The examples use 2026 impossible date. But no actual year. Could output null? But guidelines want valid date. Need decide. Since user expects likely 2026? The instruction mentions 2026. Maybe assume current year? Need maybe 2026? Hmm.\n\nGiven row 0 failure reason unparseable amount but is rate change. Need kind rate_change, ratePercent \"5.99\", effectiveFrom. For row 1 transaction, postedOn date. Need amountCents -4250, description \"CORNERS CORNER ST\". Need include rowId? rowId null? rowId null. Include all fields.\n\nDate format: \"10/11\" and \"01/11\". If no year, could be DD/MM/YY? Need choose. Since row 0 says EFF 01/11, likely November 1? If DD/MM then effective 2026-11-01. Row1 10/11 -> 2026-11-10. If MM/DD, 2026-10-11 and 2026-01-11. Which is more likely? Bank statement transaction format often \"10/11\" with day first outside US? The row \"VARIABLE RATE CHANGE 5.99% EFF 01/11\" - effective Nov 1? In US, 01/11 is Jan 11. In Australia, 1 Nov. \"CORNERS CORNER ST\" maybe Australian? Corners Corner? Could be New Zealand/Australia, dates likely DD/MM. But no certainty. Need maybe use MM/DD? Let's infer from wording: \"VARIABLE RATE CHANGE 5.99% EFF 01/11\" could be effective 01/11 (month/day) in US statements. \"10/11\" posted date. If year implied, maybe November? But home loan variable rate changes often effective Nov 1? Maybe.\n\nCould choose current date year? The system date 2026? Maybe if \"EFF 01/11\" could be 2025? No. Let's assume year 2026 from context? The example impossible date 31/09/2026. But no statement year. We can set 2026-01-11? Need valid date. Since row 1 posted \"10/11\" maybe 2026-10-11. But if rate effective after posted? Rate change row could appear before transaction? It says set-aside raw rows. Maybe order not important. If effective 01/11 and transaction 10/11, if MM/DD, rate effective Jan 11, transaction Oct 11; if DD/MM, Nov 1 and Nov 10. Both plausible. Could be 2025? Hmm.\n\nThe JSON schema: postedOn and effectiveFrom pattern if non-null. Need not include extra. The top-level only proposals.\n\nNeed ensure all items required fields: index, rowId, kind, postedOn, amountCents, description, ratePercent, effectiveFrom, confidence, explanation. Use null for unused. Confidence maybe 0.9 for rate change, 0.95 transaction. Explanation concise.\n\nPotential issue: For rate_change row, description must be null (not invent amount or description). postedOn null, amountCents null.\n\nNeed final only JSON. Make valid JSON. Need decide dates. Let's consider if year implied could be 2026? The instruction examples: \"If an impossible date is encountered (e.g. 31/09/2026), correct it...\" They mention 2026 but not necessarily statement year. System current date 2026. In absence, choose current year? Could be. Use \"2026\". For dates without year, use current year. But if rate effective 01/11 could be in future (Jan 11 2026 passed? Current 2026-06? unknown). It's okay.\n\nNeed maybe rowId: null, or string index? schema rowId type string null. rowId could be \"0\", \"1\"? \"Include item index\" not necessarily rowId. RowId raw row? The set aside row might have rowId? None given. Use null. Or rowId = \"row-0\"? Schema string or null. Use null safer.\n\nDate format: \"10/11\" could be Oct 11 if MM/DD, Nov 10 if DD/MM. Which date is correct for bank statements? In US, MM/DD/YYYY, but no year. In Australia, DD/MM. Since \"CORNERS CORNER ST\" maybe \"Corners Corner\" not obviously US. Also variable rate change \"EFF 01/11\" likely 1 Nov in many systems. I lean DD/MM. But row 1 \"10/11\" if DD/MM, November 10. If MM/DD, October 11. Need maybe if transaction after rate change? If statement rows sequential: row 0 rate effective 01/11 then row1 posted 10/11. If dates in same format, if MM/DD then Jan 11 and Oct 11, far apart. If DD/MM then Nov 1 and Nov 10, same month and close; likely statement excerpt with rate change at start and transaction same month. So DD/MM more plausible. Use 2026-11-01 and 2026-11-10. But if year is 2025? Since current date? The statement likely past? The instruction says year implied by statement, but no year. The only mention 2026 could imply year 2026. Use 2026.\n\nHowever if date in future? Current is 2026-06? The statement could be future? Doesn't matter.\n\nNeed consider \"failure reason: unparseable amount\" included in row text; should ignore.\n\nLet's craft JSON.\n\nCheck schema: all fields required. additionalProperties false. proposals array items additionalProperties false. So include every property exactly: index, rowId, kind, postedOn, amountCents, description, ratePercent, effectiveFrom, confidence, explanation. Use null for not relevant.\n\nFor rate_change: kind \"rate_change\", ratePercent \"5.99\", effectiveFrom \"2026-11-01\", postedOn null, amountCents null, description null, confidence maybe 0.98, explanation.\n\nFor transaction: kind \"transaction\", postedOn \"2026-11-10\", amountCents -4250, description \"CORNERS CORNER ST\", ratePercent null, effectiveFrom null. Confidence maybe 0.95? Date format uncertain. Explanation \"Amount converted to negative cents; date interpreted as DD/MM/YYYY due nearby effective date\". If confidence 0.85. Maybe 0.9.\n\nPotential if row 0 kind rate_change no description? Yes.\n\nNeed output final JSON only, no markdown? The prompt says respond with single JSON object matching schema. We can output raw JSON. Ensure double quotes.\n\nNeed maybe if confidence not required? It's included but can be null? It's required; number or null. Use numbers.\n\nCould rowId maybe string? Let's set rowId: \"0\"? rowId is raw row identifier? Not given. \"0\" okay? But rowId type string|null. Using \"0\" is okay. Include index too. But if rowId null maybe safe. The schema says rowId optional? It is required property but null allowed. I can use \"0\" and \"1\". It says include item index. RowId might be used by parser. The set-aside row may have rowId? The raw statement row text includes index in user's input, not rowId. If output rowId \"0\" may be fine. But if they expect rowId null? Hmm. \"rowId\": null indicates no original row id. Use null to avoid fabricating. The schema doesn't require non-null. Good.\n\nDouble-check \"amountCents integer cents; negative for expenses/outflows\". -42.50 -> -4250.\n\nNeed not add explanation? Could be null? But include helpful.\n\nFinal JSON:\n{\"proposals\":[{\"index\":0,\"rowId\":null,\"kind\":\"rate_change\",\"postedOn\":null,\"amountCents\":null,\"description\":null,\"ratePercent\":\"5.99\",\"effectiveFrom\":\"2026-11-01\",\"confidence\":0.98,\"explanation\":\"Rate change announcement; no transaction amount. Interpreted effective 01/11 as 1 November in DD/MM format.\"}, {\"index\":1,\"rowId\":null,\"kind\":\"transaction\",\"postedOn\":\"2026-11-10\",\"amountCents\":-4250,\"description\":\"CORNERS CORNER ST\",\"ratePercent\":null,\"effectiveFrom\":null,\"confidence\":0.9,\"explanation\":\"Outflow amount converted to negative cents; description cleaned; date interpreted as 10 November.\"}]}\n\nNeed maybe date year 2026? Use if current year. But if impossible? 01/11 valid.\n\nAlternative: Could use 2025? Not likely. Need final.\n\nDouble check JSON: no trailing. final only.\n",
+          "content": "{\n  \"proposals\": [\n    {\n      \"index\": 0,\n      \"rowId\": null,\n      \"kind\": \"rate_change\",\n      \"postedOn\": null,\n      \"amountCents\": null,\n      \"description\": null,\n      \"ratePercent\": \"5.99\",\n      \"effectiveFrom\": \"2026-11-01\",\n      \"confidence\": 0.98,\n      \"explanation\": \"Rate change announcement; no transaction amount. Interpreted effective 01/11 as 1 November in DD/MM format.\"\n    },\n    {\n      \"index\": 1,\n      \"rowId\": null,\n      \"kind\": \"transaction\",\n      \"postedOn\": \"2026-11-10\",\n      \"amountCents\": -4250,\n      \"description\": \"CORNERS CORNER ST\",\n      \"ratePercent\": null,\n      \"effectiveFrom\": null,\n      \"confidence\": 0.9,\n      \"explanation\": \"Outflow amount converted to negative cents; description cleaned; date interpreted as 10 November.\"\n    }\n  ]\n}"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 763,
+      "completion_tokens": 2831,
+      "total_tokens": 3594,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 2560
+      },
+      "cached_tokens": 0,
+      "prompt_tokens_per_second": 1266.9652857904637,
+      "completion_tokens_per_second": 54.586638376340524,
+      "draft_tokens": 2157,
+      "draft_tokens_accepted": 1736,
+      "gufo": {
+        "component_cache": {
+          "schema": "component-cache-v1",
+          "reuse": "none",
+          "selection_reason": 6,
+          "deepest_live_tokens": 0,
+          "deepest_ram_tokens": 0,
+          "deepest_disk_tokens": 0,
+          "selected_tokens": 0,
+          "restored_bytes": 0,
+          "remapped_bytes": 0,
+          "prefilled_tokens": 763,
+          "captures": 2,
+          "captured_capacity_bytes": 294518784,
+          "borrowed_capacity_bytes": 13631488,
+          "copied_payload_bytes": 279243004,
+          "shared_payload_bytes": 13631488,
+          "captured_checkpoint_ids": [
+            465576,
+            465631
+          ],
+          "global_spill": {
+            "idle_bytes": 23084924928,
+            "foreground_bytes": 2532311040,
+            "idle_copy_ms": 1336.417668,
+            "foreground_copy_ms": 143.414834,
+            "stream_wait_ms": 6.663877,
+            "residual_wait_ms": 5537.475357,
+            "reassignments": 2302,
+            "idle_failures": 0
+          },
+          "global_ledger_bytes": 14222600473,
+          "global_ram_bytes": 14222600473,
+          "global_peak_ledger_bytes": 17446304267,
+          "global_peak_ram_bytes": 17446304267,
+          "global_persistence_pinned_bytes": 0,
+          "global_peak_persistence_pinned_bytes": 0,
+          "global_categories": {
+            "backing_free": {
+              "bytes": 1150615552,
+              "reserved_bytes": 0,
+              "peak_bytes": 7637893120
+            },
+            "backing_assigned": {
+              "bytes": 1793064960,
+              "reserved_bytes": 1793064960,
+              "peak_bytes": 5903155200
+            },
+            "backing_materialized": {
+              "bytes": 5170987008,
+              "reserved_bytes": 0,
+              "peak_bytes": 10037559296
+            },
+            "private_state": {
+              "bytes": 5606866944,
+              "reserved_bytes": 0,
+              "peak_bytes": 11308105728
+            },
+            "private_tail": {
+              "bytes": 206045184,
+              "reserved_bytes": 0,
+              "peak_bytes": 374669312
+            },
+            "metadata": {
+              "bytes": 295020825,
+              "reserved_bytes": 0,
+              "peak_bytes": 319839057
+            },
+            "transfer_staging": {
+              "bytes": 0,
+              "reserved_bytes": 0,
+              "peak_bytes": 0
+            }
+          }
+        },
+        "cache_hit": false,
+        "cache_miss_reason": "no_compatible_boundary",
+        "cache_common_prefix_tokens": 41,
+        "cache_checkpoint_tokens": 0,
+        "cache_restore_bytes": 0,
+        "cache_snapshot_bytes": 292874492,
+        "cache_disk_queued_bytes": 0,
+        "cache_shared_bytes": 0,
+        "cache_restore_ms": 0,
+        "cache_snapshot_ms": 19.386987,
+        "cache_disk_enqueue_ms": 0.000872,
+        "cache_disk_hit": false,
+        "draft_rounds": 1047,
+        "prefill_tokens": 763,
+        "prefill_chunks": 1,
+        "active_decode_prefill_chunks": 0,
+        "max_prefill_chunk_tokens": 763,
+        "max_prefill_layer_groups": 1,
+        "prefill_yield_rounds": 0,
+        "queue_depth_at_submit": 1,
+        "client_queue_depth_at_submit": 1,
+        "resident_requests_at_admission": 1,
+        "requested_logical_concurrency": 2,
+        "physical_execution_width": 2,
+        "queue_ms": 10.312356,
+        "shared_prefix_wait_ms": 0,
+        "prefill_ms": 602.226445,
+        "decode_ms": 51862.50855900003,
+        "ttft_ms": 612.638488,
+        "mean_inter_token_ms": 18.346765369964693,
+        "max_inter_token_ms": 145.129784,
+        "execution_plan": "batched-w2"
+      }
+    },
+    "timings": {
+      "prompt_n": 763,
+      "prompt_ms": 602.226445,
+      "prompt_per_token_ms": 0.7892876081258191,
+      "prompt_per_second": 1266.9652857904637,
+      "predicted_n": 2831,
+      "predicted_ms": 51862.50855900003,
+      "predicted_per_token_ms": 18.319501433769,
+      "predicted_per_second": 54.586638376340524,
+      "cache_n": 0,
+      "cache_restore_ms": 0,
+      "cache_snapshot_ms": 19.386987,
+      "cache_disk_enqueue_ms": 0.000872,
+      "draft_rounds": 1047,
+      "draft_n": 2157,
+      "draft_n_accepted": 1736,
+      "component_cache": {
+        "schema": "component-cache-v1",
+        "reuse": "none",
+        "selection_reason": 6,
+        "deepest_live_tokens": 0,
+        "deepest_ram_tokens": 0,
+        "deepest_disk_tokens": 0,
+        "selected_tokens": 0,
+        "restored_bytes": 0,
+        "remapped_bytes": 0,
+        "prefilled_tokens": 763,
+        "captures": 2,
+        "captured_capacity_bytes": 294518784,
+        "borrowed_capacity_bytes": 13631488,
+        "copied_payload_bytes": 279243004,
+        "shared_payload_bytes": 13631488,
+        "captured_checkpoint_ids": [
+          465576,
+          465631
+        ],
+        "global_spill": {
+          "idle_bytes": 23084924928,
+          "foreground_bytes": 2532311040,
+          "idle_copy_ms": 1336.417668,
+          "foreground_copy_ms": 143.414834,
+          "stream_wait_ms": 6.663877,
+          "residual_wait_ms": 5537.475357,
+          "reassignments": 2302,
+          "idle_failures": 0
+        },
+        "global_ledger_bytes": 14222600473,
+        "global_ram_bytes": 14222600473,
+        "global_peak_ledger_bytes": 17446304267,
+        "global_peak_ram_bytes": 17446304267,
+        "global_persistence_pinned_bytes": 0,
+        "global_peak_persistence_pinned_bytes": 0,
+        "global_categories": {
+          "backing_free": {
+            "bytes": 1150615552,
+            "reserved_bytes": 0,
+            "peak_bytes": 7637893120
+          },
+          "backing_assigned": {
+            "bytes": 1793064960,
+            "reserved_bytes": 1793064960,
+            "peak_bytes": 5903155200
+          },
+          "backing_materialized": {
+            "bytes": 5170987008,
+            "reserved_bytes": 0,
+            "peak_bytes": 10037559296
+          },
+          "private_state": {
+            "bytes": 5606866944,
+            "reserved_bytes": 0,
+            "peak_bytes": 11308105728
+          },
+          "private_tail": {
+            "bytes": 206045184,
+            "reserved_bytes": 0,
+            "peak_bytes": 374669312
+          },
+          "metadata": {
+            "bytes": 295020825,
+            "reserved_bytes": 0,
+            "peak_bytes": 319839057
+          },
+          "transfer_staging": {
+            "bytes": 0,
+            "reserved_bytes": 0,
+            "peak_bytes": 0
+          }
+        }
+      },
+      "lookup_n": 49,
+      "lookup_n_accepted": 37
+    },
+    "cache_persist": true
+  }
+}

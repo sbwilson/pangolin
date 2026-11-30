@@ -1,7 +1,28 @@
 import type { LlmProvider, StructuredPrompt, StructuredResponse } from "@pangolin/app";
 import { LlmMalformedJsonError, LlmRefusalError, LlmValidationError } from "./errors.ts";
 import { buildEndpointUrl, postJson, throwHttpError } from "./http-helpers.ts";
-import { zodToJsonSchema } from "./schema-converter.ts";
+import { normalizeSchemaForStrictMode, zodToJsonSchema } from "./schema-converter.ts";
+
+/**
+ * A strict endpoint asked to fill every property answers the ones it has nothing for with
+ * explicit `null`s (story 14.11). Read as absent, so a `.optional()` field the model left
+ * empty is exactly the omitted key every downstream consumer already handles; the strip is
+ * deep through objects, while a `null` standing in an array stays an element.
+ */
+function nullsAsAbsent(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(nullsAsAbsent);
+  }
+  if (typeof value === "object" && value !== null) {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry === null) continue;
+      out[key] = nullsAsAbsent(entry);
+    }
+    return out;
+  }
+  return value;
+}
 
 export interface OpenAiConfig {
   /** Base URL for the OpenAI-compatible API (e.g. `http://127.0.0.1:4010` or `https://api.openai.com/v1`). */
@@ -54,6 +75,11 @@ export class OpenAiAdapter implements LlmProvider {
 
     const jsonSchema = zodToJsonSchema(prompt.schema);
     const strictMode = this.config.strictJsonSchema ?? true;
+    // Story 14.11: a strict endpoint reads the converted schema its own way — every
+    // property listed and optionality spelled as a null union. Normalized here, at the
+    // one boundary, so no prompt rewrites its schema for it; the non-strict path below
+    // keeps the converted schema exactly as it comes.
+    const strictSchema = strictMode ? normalizeSchemaForStrictMode(jsonSchema) : jsonSchema;
 
     let userContent = prompt.prompt;
     if (!strictMode) {
@@ -75,7 +101,7 @@ export class OpenAiAdapter implements LlmProvider {
               ? { description: prompt.schemaDescription }
               : {}),
             strict: true,
-            schema: jsonSchema,
+            schema: strictSchema,
           },
         }
       : {
@@ -167,7 +193,7 @@ export class OpenAiAdapter implements LlmProvider {
       });
     }
 
-    const validated = prompt.schema.safeParse(parsedContent);
+    const validated = prompt.schema.safeParse(nullsAsAbsent(parsedContent));
     if (!validated.success) {
       throw new LlmValidationError(
         "Response content failed schema validation",

@@ -67,9 +67,10 @@ function guardedLoan(
 /**
  * `loans.addLoanInterestEntry`: enters one period's interest on a visible `home_loan`, audited
  * as one `create` of `loan_interest_entry` carrying the `accountId`. The period must end after
- * it starts, may not begin before the loan's `start_on`, and may not share a day with a period
- * already entered (`Validation`, nothing written). The figure is stored exactly as typed, with
- * source `user`. Returns the stored row.
+ * it starts, may not begin before the loan's `start_on`, may not share a day with a period
+ * already entered, and may not run past today when another period already does (`Validation`,
+ * nothing written). The figure is stored exactly as typed, with source `user`. Returns the
+ * stored row.
  */
 export function addLoanInterestEntry(
   ctx: UseCaseContext,
@@ -96,6 +97,18 @@ export function addLoanInterestEntry(
           "Validation",
           `The period overlaps the entered period ${entry.periodStart} to ${entry.periodEnd}`,
         );
+      }
+    }
+    // Story 14.11, the 14.2 double-count: one statement period may straddle today — the
+    // bank has issued it and the next one has not closed — but a second open period would
+    // have the projection count the same stretch of future interest twice. Refuse; write
+    // nothing.
+    const today = ctx.clock.today().toString();
+    if (parsed.periodEnd > today) {
+      for (const entry of tx.loans.listInterestEntries(account.id)) {
+        if (entry.periodEnd > today) {
+          throw new AppError("Validation", "only one statement period may run past today");
+        }
       }
     }
     const at = formatInstant(ctx.clock.now());

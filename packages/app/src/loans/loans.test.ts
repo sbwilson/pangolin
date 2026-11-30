@@ -8,7 +8,7 @@ import type { Id } from "@pangolin/shared";
 import { parseDate } from "@pangolin/shared/temporal";
 import { describe, expect, it } from "vitest";
 import { AppError } from "../errors.ts";
-import type { AccountRow } from "../ports/unit-of-work.ts";
+import type { AccountRow, ReadRepos } from "../ports/unit-of-work.ts";
 import { systemViewer } from "../system-viewer.ts";
 import { manualClock, memoryContext } from "../testing/fixtures.ts";
 import type { MemoryUnitOfWork } from "../testing/memory-uow.ts";
@@ -20,7 +20,12 @@ import {
   LOAN_TERMS_REQUIRED_MESSAGE,
 } from "./loan-interest-entry.ts";
 import { addLoanRateChange } from "./loan-rate-change.ts";
-import { getLoanSchedule, monthlyEquivalentCents, nextDueDateAfter } from "./loan-schedule.ts";
+import {
+  buildSchedule,
+  getLoanSchedule,
+  monthlyEquivalentCents,
+  nextDueDateAfter,
+} from "./loan-schedule.ts";
 import { setLoanTerms } from "./loan-terms.ts";
 import { loanWhatIf } from "./loan-what-if.ts";
 
@@ -299,6 +304,21 @@ describe("nextDueDateAfter", () => {
     expect(due("fortnightly", "2026-01-15", "2026-07-16")).toBe("2026-07-30");
     expect(due("weekly", "2026-01-15", "2026-07-16")).toBe("2026-07-23");
     expect(due("monthly", "2026-01-31", "2026-02-28")).toBe("2026-03-31");
+  });
+
+  it("answers null once the loan closes before the next due date", () => {
+    const start = parseDate("2026-01-15");
+    const today = parseDate("2026-07-15");
+    // A payoff past the next due date leaves the date standing…
+    expect(nextDueDateAfter("monthly", start, today, parseDate("2026-08-20"))?.toString()).toBe(
+      "2026-08-15",
+    );
+    // …the due day itself is not past the payoff…
+    expect(nextDueDateAfter("monthly", start, today, parseDate("2026-08-15"))?.toString()).toBe(
+      "2026-08-15",
+    );
+    // …and a loan closed before it (story 14.11) has no next payment left.
+    expect(nextDueDateAfter("monthly", start, today, parseDate("2026-08-14"))).toBeNull();
   });
 });
 
@@ -627,6 +647,68 @@ describe("addLoanInterestEntry", () => {
     expect(audits(uow, "loan_interest_entry")).toHaveLength(2);
   });
 
+  it("refuses a second period running past today, and writes nothing (story 14.11)", () => {
+    const { ctx, uow } = setup();
+    seedLoan(ctx);
+    addLoanInterestEntry(ctx, {
+      accountId: "loan-1",
+      periodStart: "2026-07-01",
+      periodEnd: "2026-08-31",
+      interestCents: 450_000,
+    });
+    // The 14.2 double-count, writable: a second open period would have the projection run
+    // the same stretch of future interest twice. The write boundary now refuses it.
+    try {
+      addLoanInterestEntry(ctx, {
+        accountId: "loan-1",
+        periodStart: "2026-09-01",
+        periodEnd: "2026-11-30",
+        interestCents: 460_000,
+      });
+      expect.unreachable("the second open period should be refused");
+    } catch (error) {
+      expect(error).toBeInstanceOf(AppError);
+      expect((error as AppError).code).toBe("Validation");
+      expect((error as AppError).message).toBe("only one statement period may run past today");
+    }
+    expect(uow.state.loanInterestEntries).toHaveLength(1);
+    expect(audits(uow, "loan_interest_entry")).toHaveLength(1);
+  });
+
+  it("a single period straddling today stays accepted and reads unchanged (story 14.11)", () => {
+    const { ctx, uow } = setup();
+    seedLoan(ctx);
+    const straddling = addLoanInterestEntry(ctx, {
+      accountId: "loan-1",
+      periodStart: "2026-07-01",
+      periodEnd: "2026-08-31",
+      interestCents: 450_000,
+    });
+    // A period that closed before today does not compete for the one open slot.
+    addLoanInterestEntry(ctx, {
+      accountId: "loan-1",
+      periodStart: "2026-06-01",
+      periodEnd: "2026-06-30",
+      interestCents: 440_000,
+    });
+    // Today's read is the same shape as before: the next payment still stands, and the
+    // open period is entered like any other.
+    const facts = getLoanSchedule(ctx, "loan-1").schedule!;
+    expect(facts.nextDueDate).toBe("2026-07-16");
+    expect(facts.interestEntries).toHaveLength(2);
+    // Freeing the open slot lets the next statement period be entered again.
+    deleteLoanInterestEntry(ctx, { accountId: "loan-1", entryId: straddling.id });
+    expect(() =>
+      addLoanInterestEntry(ctx, {
+        accountId: "loan-1",
+        periodStart: "2026-07-01",
+        periodEnd: "2026-10-31",
+        interestCents: 455_000,
+      }),
+    ).not.toThrow();
+    expect(uow.state.loanInterestEntries).toHaveLength(2);
+  });
+
   it("refuses amounts that are not plain non-negative integers, and foreign fields", () => {
     const { ctx, uow } = setup();
     seedLoan(ctx);
@@ -863,7 +945,9 @@ describe("getLoanSchedule with entered interest (story 14.2)", () => {
     expect(facts!.monthsToPayoff).toBe(3);
     expect(facts!.interestStillToPayCents).toBe(0);
     expect(facts!.totalInterestCents).toBe(0);
-    expect(facts!.interestEntries[0]?.principalCents).toBe(500_000);
+    // Story 14.11: the period starts after the walk already owes 0, so its principal split
+    // clamps to the debt at its start — nothing left to pay off.
+    expect(facts!.interestEntries[0]?.principalCents).toBe(0);
   });
 
   it("a zero anchored balance leaves no phantom interest while the pure walk still runs", () => {
@@ -1460,6 +1544,101 @@ describe("loanWhatIf (story 14.4)", () => {
       expect(() => loanWhatIf(ctx, body as never), JSON.stringify(body)).toThrow();
     }
     expect(uow.state.audit).toHaveLength(3); // only seedLoan's terms + two rate changes
+  });
+});
+
+// Story 14.11 (the epic 14 sweep): a hand-added loan that has already paid off reads closed
+// — zero owed, no next due, a split bounded by the payoff; `buildSchedule` answers figures
+// without the chart for compute-only callers; and the what-if path walks no month-end
+// snapshots.
+describe("story 14.11: paid-off reads closed, chart-less what-if", () => {
+  const a = "person-a" as Id<"Person">;
+
+  it("a hand-added loan paid off before today reads closed end to end", () => {
+    const { ctx } = setup();
+    // $1,000.00 at 0% with $500.00 a month from 15 Jan: the walk closes the loan on
+    // 15 Mar, four months before today.
+    const id = addLoanByHand(ctx, {
+      name: "Closed loan",
+      lender: "Hand Bank",
+      loanType: "principal_and_interest",
+      rate: "0",
+      termMonths: 12,
+      startOn: "2026-01-15",
+      borrowedCents: 100_000,
+      repaymentCents: 50_000,
+      repaymentCadence: "monthly",
+      owners: [{ personId: a, shareBp: 10_000 }],
+    });
+    const facts = getLoanSchedule(ctx, id).schedule;
+    expect(facts).not.toBeNull();
+    expect(facts!.stillOwedCents).toBe(0);
+    expect(facts!.repaidPercent).toBe(100);
+    // The defect: the next-due stepper ran unbounded past the payoff, so a closed loan
+    // still promised its next payment.
+    expect(facts!.payoffDate < "2026-07-15").toBe(true);
+    expect(facts!.nextDueDate).toBeNull();
+    // The chart holds no forward line and no extras line for a debt that is gone.
+    expect(facts!.chart.projected).toEqual([]);
+    expect(facts!.chart.payoffDate).toBe(facts!.payoffDate);
+    // A statement period straddling the loan's true close splits at most the balance owed
+    // at its start: three due dates in 2026-01-15→2026-03-31 would otherwise split
+    // $150,000.00 of principal off a $100,000.00 loan.
+    addLoanInterestEntry(ctx, {
+      accountId: id,
+      periodStart: "2026-01-15",
+      periodEnd: "2026-03-31",
+      interestCents: 0,
+    });
+    const closed = getLoanSchedule(ctx, id).schedule;
+    expect(closed!.stillOwedCents).toBe(0);
+    expect(closed!.nextDueDate).toBeNull();
+    expect(closed!.interestEntries[0]?.principalCents).toBe(100_000);
+  });
+
+  it("buildSchedule with chart:false answers every figure and no lines", () => {
+    const { ctx, uow } = setup();
+    seedLoan(ctx);
+    const full = getLoanSchedule(ctx, "loan-1").schedule!;
+    const lean = uow.read((repos) =>
+      buildSchedule(ctx, repos, "loan-1", parseDate("2026-07-15"), { chart: false }),
+    );
+    expect(lean.schedule?.chart).toBeNull();
+    const { chart: _fullChart, ...fullFigures } = full;
+    const { chart: _leanChart, ...leanFigures } = lean.schedule!;
+    expect(leanFigures).toEqual(fullFigures);
+  });
+
+  it("the what-if answer never walks the ledger's month-end snapshots", () => {
+    const { ctx, uow } = setup();
+    seedLoan(ctx);
+    let walks = 0;
+    const inner = uow.read.bind(uow);
+    (uow as unknown as { read: (fn: (repos: ReadRepos) => unknown) => unknown }).read = (fn) =>
+      inner((repos) =>
+        fn({
+          ...repos,
+          balanceSnapshots: {
+            ...repos.balanceSnapshots,
+            balanceAsOf: (...args: Parameters<typeof repos.balanceSnapshots.balanceAsOf>) => {
+              walks += 1;
+              return repos.balanceSnapshots.balanceAsOf(...args);
+            },
+          },
+        }),
+      );
+    // The GET walks the month-ends for the Actual line…
+    getLoanSchedule(ctx, "loan-1");
+    expect(walks).toBeGreaterThan(0);
+    // …the what-if answer builds no chart and asks for no snapshot (story 14.11), while
+    // its figures stay exactly the GET's baseline.
+    walks = 0;
+    const facts = getLoanSchedule(ctx, "loan-1").schedule!;
+    walks = 0;
+    const answer = loanWhatIf(ctx, { accountId: "loan-1" });
+    expect(walks).toBe(0);
+    expect(answer.baseline.payoffDate).toBe(facts.payoffDate);
+    expect(answer.baseline.interestStillToPayCents).toBe(facts.interestStillToPayCents);
   });
 });
 

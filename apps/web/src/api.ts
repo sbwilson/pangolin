@@ -995,7 +995,8 @@ export interface LoanScheduleFacts {
   readonly totalInterestCents: number;
   readonly monthsToPayoff: number;
   readonly payoffDate: string;
-  readonly nextDueDate: string;
+  /** `YYYY-MM-DD`; null once the loan has paid off (story 14.11). */
+  readonly nextDueDate: string | null;
   readonly interestPaidCents: number | null;
   /** Entered figures, oldest first; the key is absent while none are entered (14.2). */
   readonly interestEntries?: readonly LoanInterestEntryView[];

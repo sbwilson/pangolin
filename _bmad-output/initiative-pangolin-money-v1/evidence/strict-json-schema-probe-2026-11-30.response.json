@@ -1,0 +1,1 @@
+{"error":{"message":"JSON Schema: strict schemas require every property (use null for optional values)","type":"invalid_request_error","code":"invalid_response_format"}}

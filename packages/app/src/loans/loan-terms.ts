@@ -42,7 +42,7 @@ export const setLoanTermsInput = z
     comparisonRate: ratePercentInput.nullish(),
     /** The contract's yearly additional-repayment cap in cents. */
     yearlyExtraCapCents: z.int().nonnegative().nullish(),
-    /** A visible `offset` account to link; the schedule does not net it until 14.4. */
+    /** A visible `offset` account to link; the schedule nets its balance (story 14.4). */
     offsetAccountId: idInput.nullish(),
   })
   .strict();

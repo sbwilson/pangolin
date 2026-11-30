@@ -119,7 +119,7 @@ describe("buildLoanBalanceOption", () => {
     expect(axisData(buildLoanBalanceOption(capNull, TODAY))).not.toContain("2045-06-15");
   });
 
-  it("draws only the ledger once the loan is paid off", () => {
+  it("draws only the ledger once the loan is paid off, payoff label on the zero line", () => {
     const paidOff: LoanScheduleChart = {
       actual: [
         { date: "2026-01-31", balanceCents: 10_150 },
@@ -131,9 +131,15 @@ describe("buildLoanBalanceOption", () => {
       payoffWithExtrasDate: null,
       yearlyExtraCapCents: 10_000_00,
     };
-    const lines = seriesOf(buildLoanBalanceOption(paidOff, TODAY));
+    const option = buildLoanBalanceOption(paidOff, TODAY);
+    const lines = seriesOf(option);
     expect(lines.map((s) => s.name)).toEqual(["Actual"]);
-    expect(lines[0]?.markPoint).toBeUndefined();
+    // Story 14.11: the empty Projected series used to swallow the payoff label with it;
+    // the day the loan closed still rides the zero line, on the Actual line now.
+    expect(lines[0]?.markPoint?.data?.[0]?.coord).toEqual(["2026-02-15", 0]);
+    expect(lines[0]?.markPoint?.label?.formatter).toBe("Paid off Feb 2026");
+    // The payoff day gets its axis slot even though no series plots that date.
+    expect(axisData(option)).toContain("2026-02-15");
   });
 });
 

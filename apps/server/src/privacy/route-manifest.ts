@@ -577,7 +577,15 @@ export const MANIFEST: readonly ManifestEntry[] = [
   // that carries the byte-identical and NotFound checks, through `visibleAccounts`, `visibleTxn`
   // and `redact` (AD-3, AD-4).
   read("/api/ledger/export"),
-  read("/api/system/audit"),
+  read("/api/system/audit", {
+    knownGaps: [
+      {
+        gap: "Audit before/after JSON can carry a raw split `propertyId` for a property the reader may not see; the audit scrubbing renders names only.",
+        reason:
+          "The snapshot records the split as stored, and a property hidden after the edit still appears by id in older audit rows. Accepted 2026-11-30 (story 14.11 sweep) in place of rewriting audit history; scrubbing ids from past rows is a product decision.",
+      },
+    ],
+  }),
 
   // Budgets (epic-budgets-bills, story 6.3)
   {

@@ -88,6 +88,9 @@ export function buildLoanBalanceOption(
       ...chart.actual.map((p) => p.date),
       ...chart.projected.map((p) => p.date),
       ...(extras.points ?? []).map((p) => p.date),
+      // Story 14.11: with no Projected line (paid off) the payoff day still needs a
+      // category on the axis, or its label has nowhere to sit.
+      ...(hasProjected ? [] : [chart.payoffDate]),
     ]),
   ].sort();
   const seriesFor = (points: readonly LoanChartPoint[]): (number | null)[] => {
@@ -122,6 +125,25 @@ export function buildLoanBalanceOption(
         },
         data: [{ xAxis: dividerDay }],
       },
+      // Story 14.11: with no Projected line to carry it, the payoff label still rides the
+      // zero line — the paid-off loan's chart names the day it closed.
+      ...(hasProjected
+        ? {}
+        : {
+            markPoint: {
+              symbol: "circle",
+              symbolSize: 7,
+              itemStyle: { color: getMutedForegroundColor() },
+              label: {
+                show: true,
+                position: "left",
+                formatter: `Paid off ${monthYear(chart.payoffDate)}`,
+                color: getMutedForegroundColor(),
+                fontSize: 11,
+              },
+              data: [{ name: "Paid off", coord: [chart.payoffDate, 0] }],
+            },
+          }),
     },
   ];
   if (hasProjected) {

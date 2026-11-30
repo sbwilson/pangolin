@@ -66,7 +66,7 @@ export interface LoanProjection {
   }[];
   /** The nominal rate in force today, the last change on or before today. */
   readonly currentRate: string;
-  /** The monthly-equivalent repayment in cents the projection runs on (14.4 may net extras). */
+  /** The monthly-equivalent repayment in cents the projection runs on; extras never net here. */
   readonly monthlyRepaymentCents: number;
   /**
    * The linked offset account's balance in cents netted from the interest base (story 14.4);
@@ -96,8 +96,8 @@ export interface LoanProjection {
    * has not ended yet.
    */
   readonly interestStillToPayCents: number;
-  /** `YYYY-MM-DD`, the next due date strictly after today for the loan's cadence. */
-  readonly nextDueDate: string;
+  /** `YYYY-MM-DD`, the next due date strictly after today; null once the loan closes (14.11). */
+  readonly nextDueDate: string | null;
   /** Sum of entered interest figures; null until any are entered (14.2). */
   readonly interestPaidCents: number | null;
   /** The entered interest figures, oldest period first, each with its split (14.2). */
@@ -155,19 +155,34 @@ function cadenceDate(cadence: RepaymentCadence, startOn: PlainDate, step: number
 
 /**
  * The next repayment date: `startOn` stepped by the cadence (weekly +7d, fortnightly +14d,
- * monthly +1 calendar month) until strictly after `today`.
+ * monthly +1 calendar month) until strictly after `today`. With a `payoff` day, a loan that
+ * closes before the next due date comes around has none left, and the answer is null
+ * (story 14.11).
  */
 export function nextDueDateAfter(
   cadence: RepaymentCadence,
   startOn: PlainDate,
   today: PlainDate,
-): PlainDate {
+): PlainDate;
+export function nextDueDateAfter(
+  cadence: RepaymentCadence,
+  startOn: PlainDate,
+  today: PlainDate,
+  payoff: PlainDate,
+): PlainDate | null;
+export function nextDueDateAfter(
+  cadence: RepaymentCadence,
+  startOn: PlainDate,
+  today: PlainDate,
+  payoff?: PlainDate,
+): PlainDate | null {
   let step = 0;
   let due = startOn;
   while (Temporal.PlainDate.compare(due, today) <= 0) {
     step += 1;
     due = cadenceDate(cadence, startOn, step);
   }
+  if (payoff !== undefined && Temporal.PlainDate.compare(due, payoff) > 0) return null;
   return due;
 }
 
@@ -302,12 +317,48 @@ export function getLoanSchedule(ctx: UseCaseContext, accountId: string): LoanSch
   return ctx.uow.read((repos) => buildSchedule(ctx, repos, accountId, ctx.clock.today()));
 }
 
+/**
+ * What `buildSchedule` leaves out with `{ chart: false }`: every figure the projection
+ * walks, without the ledger-walk chart series — the shape compute-only callers answer from.
+ */
+export type LoanProjectionWithoutChart = Omit<LoanProjection, "chart">;
+
+/** A schedule read built with `{ chart: false }`: `chart` is honestly null, never a lie. */
+export type LoanScheduleWithoutChart = Omit<LoanSchedule, "schedule"> & {
+  readonly schedule: (LoanProjectionWithoutChart & { readonly chart: null }) | null;
+};
+
+/** `{ chart: false }` skips the chart's lines; the default builds them. */
+export interface BuildScheduleOptions {
+  readonly chart: false;
+}
+
+/**
+ * `getLoanSchedule`'s walk over one visible loan. With `{ chart: false }` the ledger-walk
+ * chart series are never built — story 14.11: the what-if path computes figures on every
+ * debounced keystroke and has no use for the lines.
+ */
 export function buildSchedule(
   ctx: UseCaseContext,
   repos: ReadRepos,
   accountId: string,
   today: PlainDate,
-): LoanSchedule {
+): LoanSchedule;
+export function buildSchedule(
+  ctx: UseCaseContext,
+  repos: ReadRepos,
+  accountId: string,
+  today: PlainDate,
+  options: BuildScheduleOptions,
+): LoanScheduleWithoutChart;
+export function buildSchedule(
+  ctx: UseCaseContext,
+  repos: ReadRepos,
+  accountId: string,
+  today: PlainDate,
+  options?: BuildScheduleOptions,
+): LoanSchedule | LoanScheduleWithoutChart {
+  const skipChart = options?.chart === false;
   const account = repos.accounts.findVisible(ctx.viewer, accountId as Id<"Account">);
   if (account === undefined) throw new AppError("NotFound", "Account not found");
   if (account.type !== "home_loan") {
@@ -494,7 +545,9 @@ export function buildSchedule(
   }
 
   // Each entered period carries the split its own figure implies: the repayments due inside it,
-  // after the entered interest, went to principal.
+  // after the entered interest, went to principal. Story 14.11: the principal half is clamped
+  // to the balance the loan still owed at the period's start — a period that runs past the
+  // loan's close cannot split off repayments taller than the debt it straddles.
   const interestEntries: LoanInterestEntryView[] = entries.map((entry) => {
     const dueCents =
       dueDatesIn(
@@ -503,15 +556,50 @@ export function buildSchedule(
         parseDate(entry.periodStart),
         parseDate(entry.periodEnd),
       ) * terms.repaymentCents;
+    // The debt at the period's start means before any repayment due on that very day — the
+    // walk's month row is dated `startDate` itself, so read the day ahead of the period.
+    const owedAtStart = balanceOnOrBefore(
+      schedule.rows,
+      parseDate(entry.periodStart).subtract({ days: 1 }),
+      terms.borrowedCents,
+    );
     return {
       id: entry.id,
       periodStart: entry.periodStart,
       periodEnd: entry.periodEnd,
       interestCents: entry.interestCents,
-      principalCents: Math.max(0, dueCents - entry.interestCents),
+      principalCents: Math.max(0, Math.min(dueCents - entry.interestCents, owedAtStart)),
       source: entry.source,
     };
   });
+
+  const projection: LoanProjectionWithoutChart = {
+    terms,
+    rateChanges: rateRows.map((row) => ({ effectiveFrom: row.effectiveFrom, rate: row.rate })),
+    currentRate,
+    monthlyRepaymentCents,
+    offsetCents,
+    rows: schedule.rows,
+    totalInterestCents,
+    monthsToPayoff,
+    payoffDate: payoffDay.toString(),
+    stillOwedCents,
+    repaidPercent,
+    interestStillToPayCents,
+    nextDueDate:
+      nextDueDateAfter(terms.repaymentCadence, startDate, today, payoffDay)?.toString() ?? null,
+    interestPaidCents,
+    interestEntries,
+  };
+  const read = {
+    accountId: account.id,
+    accountName: account.name,
+    pendingRateChangeProposals,
+  };
+  // Story 14.11: a compute-only caller asked for figures, not lines — nothing below runs.
+  if (skipChart) {
+    return { ...read, schedule: { ...projection, chart: null } };
+  }
 
   // Story 14.3: the Balance-over-time lines. What the walk owed on `day` follows the 14.2
   // composite: the pure rows ahead of an entered period, the anchored balance held through it,
@@ -525,7 +613,8 @@ export function buildSchedule(
     }
     return anchorBalance;
   };
-  // A paid-off loan has no forward series: the payoff label rides the zero line at `payoffDate`.
+  // A paid-off loan has no forward series; the day it closed is still on the line — the
+  // chart keeps the payoff label at zero with an empty Projected (story 14.11).
   const projected = stillOwedCents === 0 ? [] : walkMonthEnds(owedOnDay, today, payoffDay);
   // With extras (Open Q1, cap variant): the domain walk from today's balance, paying
   // `yearlyExtraCapCents ÷ 12` (half-even) extra each month. It starts on the month after
@@ -584,27 +673,5 @@ export function buildSchedule(
     yearlyExtraCapCents: terms.yearlyExtraCapCents,
   };
 
-  return {
-    accountId: account.id,
-    accountName: account.name,
-    pendingRateChangeProposals,
-    schedule: {
-      terms,
-      rateChanges: rateRows.map((row) => ({ effectiveFrom: row.effectiveFrom, rate: row.rate })),
-      currentRate,
-      monthlyRepaymentCents,
-      offsetCents,
-      rows: schedule.rows,
-      totalInterestCents,
-      monthsToPayoff,
-      payoffDate: payoffDay.toString(),
-      stillOwedCents,
-      repaidPercent,
-      interestStillToPayCents,
-      nextDueDate: nextDueDateAfter(terms.repaymentCadence, startDate, today).toString(),
-      interestPaidCents,
-      interestEntries,
-      chart,
-    },
-  };
+  return { ...read, schedule: { ...projection, chart } };
 }

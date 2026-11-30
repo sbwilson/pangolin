@@ -17,7 +17,7 @@ import {
   balanceOnOrBefore,
   buildSchedule,
   type LoanChartPoint,
-  type LoanProjection,
+  type LoanProjectionWithoutChart,
   walkMonthEnds,
 } from "./loan-schedule.ts";
 
@@ -92,7 +92,7 @@ function halfEvenCents(numerator: number, denominator: number): number {
  * on. `extraRepaymentCents` and `oneOffExtra` are the scenario's; the baseline passes none.
  */
 function runFromToday(
-  projection: LoanProjection,
+  projection: LoanProjectionWithoutChart,
   today: PlainDate,
   offsetCents: number,
   extraRepaymentCents: number,
@@ -168,8 +168,11 @@ function answer(
   today: PlainDate,
 ): LoanWhatIfAnswer {
   // The GET's guard exactly: invisible and non-loan are NotFound; a loan without its terms
-  // gets the same refusal the 14.2 writes give.
-  const { accountId, schedule } = buildSchedule(ctx, repos, input.accountId, today);
+  // gets the same refusal the 14.2 writes give. Story 14.11: the chart's lines are never
+  // built here — every debounced keystroke re-answers figures, and no line of it.
+  const { accountId, schedule } = buildSchedule(ctx, repos, input.accountId, today, {
+    chart: false,
+  });
   if (schedule === null) {
     throw new AppError("Validation", LOAN_TERMS_REQUIRED_MESSAGE);
   }

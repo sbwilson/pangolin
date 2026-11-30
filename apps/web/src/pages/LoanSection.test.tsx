@@ -161,6 +161,47 @@ describe("LoanSection", () => {
     expect(screen.getByText("Estimate: worked out from the rate and term.")).toBeTruthy();
   });
 
+  it("reads a paid-off loan closed: no next-payment line, no countdown captions, honest what-if (story 14.11)", async () => {
+    vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
+      accountId: "loan-1",
+      accountName: "Fortnightly home loan",
+      pendingRateChangeProposals: 0,
+      schedule: {
+        ...seededFacts,
+        // Story 14.11: a linked offset must not smuggle scenario POSTs back onto a closed loan.
+        terms: { ...seededFacts.terms, offsetAccountId: "offset-1" },
+        stillOwedCents: 0,
+        repaidPercent: 100,
+        interestStillToPayCents: 0,
+        payoffDate: "2026-03-15",
+        nextDueDate: null,
+        chart: {
+          ...seededFacts.chart,
+          projected: [],
+          withExtras: null,
+          payoffDate: "2026-03-15",
+          payoffWithExtrasDate: null,
+        },
+      },
+    });
+    renderSection();
+    expect(await screen.findByText("100% repaid")).toBeTruthy();
+    // The defect: the next-due line was captioned on a loan that has no next payment, and
+    // the paid-off tile counted down "~1 year from today" off the clamped months.
+    expect(screen.queryByText(/next \$2,000\.00 on/)).toBeNull();
+    expect(screen.queryByText(/~\d+ years? from today/)).toBeNull();
+    expect(screen.getByText("This loan is paid off")).toBeTruthy();
+    expect(screen.getByText("Mar 2026")).toBeTruthy();
+    expect(screen.getByText("nothing left to pay")).toBeTruthy();
+    // The what-if card gives way to the honest state, and no scenario is ever asked for.
+    expect(screen.getByTestId("what-if-paid-off").textContent).toContain("This loan is paid off");
+    expect(screen.queryByText(/Type an amount/)).toBeNull();
+    // The offset card carries its own scenario hooks: a linked offset must stay unmounted
+    // on a closed loan too, or it POSTs what-ifs the paid-off loan can never answer.
+    expect(screen.queryByTestId("loan-offset-card")).toBeNull();
+    expect(api.fetchLoanWhatIf).not.toHaveBeenCalled();
+  });
+
   it("offers the terms message when the loan has no terms", async () => {
     vi.mocked(api.fetchLoanSchedule).mockResolvedValue({
       accountId: "loan-1",

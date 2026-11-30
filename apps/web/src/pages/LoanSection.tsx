@@ -155,7 +155,13 @@ export function LoanSection({
     }
     return scenario;
   }, [whatIfText]);
-  const whatIfReady = !schedule.isPending && !schedule.isError && schedule.data.schedule !== null;
+  // Story 14.11: a paid-off loan answers "This loan is paid off", so a scenario request
+  // for one is never asked.
+  const whatIfReady =
+    !schedule.isPending &&
+    !schedule.isError &&
+    schedule.data.schedule !== null &&
+    schedule.data.schedule.stillOwedCents > 0;
   const whatIf = useLoanWhatIf(account.id, whatIfScenario, whatIfReady);
   const extrasAnswer = whatIf.answer?.extras ?? null;
   if (schedule.isPending) return null;
@@ -188,6 +194,9 @@ export function LoanSection({
     );
   }
   const { terms } = facts;
+  // Story 14.11: a loan paid off before today has no payment to forecast and no term left
+  // to count down — every future-looking caption gives way to the fact.
+  const paidOff = facts.stillOwedCents === 0;
   const myShare = account.owners.find((owner) => owner.personId === me.personId);
   const remainingYears = Math.max(1, Math.round(monthsUntil(facts.payoffDate, today) / 12));
   return (
@@ -220,7 +229,9 @@ export function LoanSection({
         </div>
         <p className="m-0 text-sm tabular-nums">
           <b>{facts.repaidPercent}% repaid</b>
-          {` · next ${formatCents(terms.repaymentCents)} on ${dayMonthYear(facts.nextDueDate)}`}
+          {facts.nextDueDate === null
+            ? ""
+            : ` · next ${formatCents(terms.repaymentCents)} on ${dayMonthYear(facts.nextDueDate)}`}
         </p>
       </div>
       <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -244,7 +255,11 @@ export function LoanSection({
               </>
             )
           }
-          note={`~${remainingYears} ${remainingYears === 1 ? "year" : "years"} from today`}
+          note={
+            paidOff
+              ? "This loan is paid off"
+              : `~${remainingYears} ${remainingYears === 1 ? "year" : "years"} from today`
+          }
         />
         <Tile
           title="Interest paid"
@@ -258,9 +273,13 @@ export function LoanSection({
         <Tile
           title="Interest still to pay"
           value={formatCents(facts.interestStillToPayCents)}
-          note={`estimate, at ${facts.currentRate}% over ~${remainingYears} ${
-            remainingYears === 1 ? "year" : "years"
-          }`}
+          note={
+            paidOff
+              ? "nothing left to pay"
+              : `estimate, at ${facts.currentRate}% over ~${remainingYears} ${
+                  remainingYears === 1 ? "year" : "years"
+                }`
+          }
         />
       </div>
       <p className="m-0 mt-3 text-xs text-muted-foreground">
@@ -278,18 +297,34 @@ export function LoanSection({
         <LoanRepaymentBars entries={facts.interestEntries ?? []} />
       </Suspense>
       {/* Story 14.4: the two scenario cards side by side, per the Loan Detail mockup. The
-          offset card belongs only to a loan whose terms link an offset account. */}
+          offset card belongs only to a loan whose terms link an offset account. Story 14.11:
+          a paid-off loan gets the honest state in place of the what-if card — typing an
+          amount into a closed loan has nothing to answer. */}
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <LoanWhatIfCard
-          values={whatIfText}
-          onChange={(field, value) =>
-            setWhatIfText((previous) => ({ ...previous, [field]: value }))
-          }
-          extras={extrasAnswer}
-          baselinePayoffDate={facts.payoffDate}
-          error={whatIf.error}
-        />
-        {terms.offsetAccountId === null ? null : (
+        {paidOff ? (
+          <div
+            className="rounded-xl border border-border bg-card p-4"
+            data-testid="what-if-paid-off"
+          >
+            <div className="text-xs font-medium text-muted-foreground">What if I pay extra?</div>
+            <p className="m-0 mt-1 text-sm text-foreground">
+              This loan is paid off — there is nothing left to pay extra towards.
+            </p>
+          </div>
+        ) : (
+          <LoanWhatIfCard
+            values={whatIfText}
+            onChange={(field, value) =>
+              setWhatIfText((previous) => ({ ...previous, [field]: value }))
+            }
+            extras={extrasAnswer}
+            baselinePayoffDate={facts.payoffDate}
+            error={whatIf.error}
+          />
+        )}
+        {/* Story 14.11: a paid-off loan never asks a what-if scenario, so the offset card —
+            whose own hooks POST them — stays unmounted on a closed loan too. */}
+        {paidOff || terms.offsetAccountId === null ? null : (
           <LoanOffsetCard accountId={account.id} offsetAccountId={terms.offsetAccountId} />
         )}
       </div>
