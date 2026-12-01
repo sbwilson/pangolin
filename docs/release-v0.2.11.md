@@ -295,6 +295,74 @@ accounts: 4
 all check:upgrade copies and sidecars removed at 2026-12-01 04:19 UTC
 ```
 
+### Signed-in proof (loan and property)
+
+```text
+2026-12-01, signed in as the owning partner at https://money-dev.net5.co (passkey)
+loan detail: a hand-added home loan (Add loan) renders the full schedule -
+  Still owed / Paid off / Interest paid / Interest still to pay tiles,
+  balance-over-time chart, "where your repayments went" bars,
+  "what if I pay extra" card, transactions list
+property: the Properties card reads "no properties yet" - the live data has
+  no linked property, so on this host property detail proves its empty state;
+  the seeded property figures ship covered by CI on this tag (Playwright
+  property journeys and axe audits, run 46572152478, all jobs green)
+anonymous probes on the epic's own routes, from outside:
+  GET /api/properties -> 401
+  GET /api/accounts/:id/loan-schedule -> 401
+```
+
+## Deviations
+
+Everything above this section was captured and written by `scripts/release.sh`
+during the run, except the signed-in proof and this section: the Gate 3 accept
+was answered on the driver's own green evidence, and the manual signed-in
+check was performed and recorded afterwards, as a follow-up commit. About the
+run itself:
+
+1. **The driver exited 1 after a fully green close-out.** All twelve steps
+   printed success - CI on `3f26a85` (run 46507563201), release run
+   46572152478 (all jobs), backup gate `fad53c96`, upgrade to v0.2.11 with
+   schema 35, pair proof, first backup `3ed226d0`, acceptance, and close-out
+   commit `601a511` pushed - and the ERR trap then fired with exit 1 and
+   asked the tag-deletion question. Answered no per the never-reuse rule;
+   nothing was deleted. Mechanism: `cleanup` ran twice - once inside step 12
+   and again from the EXIT trap - and its second pass reached
+   `[ -n "$SUDO_KEEPALIVE_PID" ] && kill "$SUDO_KEEPALIVE_PID"`
+   (`scripts/release.sh:153`) without `|| true`: the keepalive was already
+   dead, kill returned 1, the `&&` list returned 1, and under
+   `set -Eeuo pipefail` the ERR trap fired on the way out. So this was the
+   run's first and only ERR firing - the 622fdce ask-once guard worked
+   exactly as designed and was never asked twice. The release is intact:
+   tag -> page commit, image published, `pangolin status` reports v0.2.11
+   schema 35 readiness ok. Follow-up recorded: the cleanup double-pass needs
+   `|| true` (or an idempotency guard), because a green release ending exit
+   1 invites an operator to delete a healthy tag.
+2. **The tag push hit the rotating-allowlist signature once.** The first
+   `git push origin v0.2.11` timed out on github.com:443; the driver's
+   documented re-resolve-and-retry-once healed it immediately. As designed;
+   recorded for completeness.
+3. **The `still waiting` line prints whole-script elapsed.** Step 6 showed
+   elapsed times beyond the 2700 s `CI_TIMEOUT` - but `wait_for_run` sets
+   its deadline per call (`scripts/release.sh:506`) and this run held the
+   human gates for hours, while the log prints the script-total `SECONDS`
+   (`:535`). The budget was enforced; the log line is what misleads. Minor
+   driver follow-up: print per-wait elapsed.
+4. **A terms-free home loan on the live host.** An existing `home_loan`
+   account predates the terms tables, and no v1 path attaches terms to an
+   existing account (`POST /api/loans` is the only write). The signed-in
+   proof therefore ran on a freshly hand-added loan; the old account stays
+   terms-free with its schedule card correctly asking for rate and term.
+   Retiring it is household data admin, not a release issue.
+5. **Property detail is proven on live data only at its empty state.** The
+   plan's manual check expected the property tiles on the host, and its
+   Intent's fallback of hand-adding a property turned out to be impossible
+   in v1: the only writes to the `property` table are the admin seed
+   (`apps/server/src/admin/seed.ts`), with no user-facing creation route or
+   card affordance. The live host shows the Properties card's "no
+   properties yet"; the full detail (value/LVR, net cash, gearing) is
+   covered by the green CI on this tag. Follow-up recorded as deferred work.
+
 ## Decision
 
 Outcome: accepted.
