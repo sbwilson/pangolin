@@ -1,0 +1,151 @@
+# tickets.toml — epic-home-buying-planner
+# Table order is build order; id is permanent and never reused.
+
+[[entry]]
+id = 1
+type = "story"
+title = "Tracer bullet: borrowing power hero on shared data"
+description = "Cuts the thinnest path through every layer the epic touches: a viewer-independent sharedScope() in packages/db/src/privacy.ts beside the publicAccountId precedent (AD-28), a new packages/domain/src/planner simple calculator (borrowing = the repayment that leaves nothing negative, amortised over the term via the existing mortgageSchedule, money only via shared.toCents/allocate), a compute-only POST /api/planning/home-buying in the loan-what-if idiom, and the /planning/home-buying page with nav and route: the \"What we're working with\" inputs card (take-home from pay anchors, usual spending from categorised shared splits, deposit from the shared pool or deposit goal with typed override, home costs, term defaulting to 30 years P&I, each tagged from Pangolin or typed), the hero with its \"a place up to about $X\" deposit line, monthly and pay-day-lined fortnightly repayment tiles, left-for-actual-life, the repayment calculator card, a debounced rate slider with the recalculation dim/settle and keep-last-figures failure states, the empty planner state, the \"estimates, not a lender's offer\" caption, and the planner seed block (shared pay anchors, categorised spending, card limits)."
+verify = "On the seeded world the three hero figures and the deposit line match a hand calculation recorded against that seed, the hero answers the debounced slider, and unit tests pin the simple maths to that hand calculation."
+covers = ["HB-1", "HB-3", "HB-4", "HB-5", "HB-12"]
+after = []
+hitl = false
+risk = "medium"
+references = ["compute-only route idiom — POST /api/accounts/:id/loan-what-if", "mortgageSchedule — packages/domain/src/amortise/mortgage-schedule.ts", "pay-anchor read idiom — packages/app/src/planning/forecast-networth.ts"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "fy_config with hand-entered HEM and CGT estimate rate"
+description = "Creates the fy_config table in the system module per AD-10 (one row per FY and key, typed value) with a Zod key registry in shared that declares each key's owning epic, declares this epic's HEM and CGT estimate-rate keys, adds their hand-entry under Settings › Household, and seeds FY2020-FY2027 values; later epics add keys, not tables."
+verify = "Reading a key returns its seeded value for the requested FY, an edit through Settings › Household persists, and the registry refuses unknown or wrongly typed keys."
+covers = ["HB-11"]
+# order: after 1 — both register routes in apps/server/src/http/app.ts and touch seed setup; no functional dependency.
+after = [1]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 3
+type = "story"
+title = "Lender-style serviceability with assumption chips"
+description = "Adds the lender-style estimate - income minus assessed living costs (the higher of actual and HEM from fy_config) minus commitments (card limits at 3.8% a month), tested at the assessment rate of scenario rate plus the 3 pp buffer and capped by DTI at 6x gross income - with the five assumption chips (inline editor, changed dot, reset, Reset all), the Simple vs Lender-style vs DTI tiles, and the hero switching to the lender-style figure as HB-1's end state."
+verify = "The lender-style figure matches a hand calculation on the seeded world, the buffer, living-cost, card-limit, and DTI chips each move the hero (the rent chip is asserted in entry 6), and the DTI cap binds where the hand calculation says it does."
+covers = ["HB-1", "HB-2"]
+after = [1, 2]
+hitl = false
+risk = "high"
+
+[[entry]]
+id = 4
+type = "story"
+title = "Scenarios A, B, C"
+description = "Holds up to three named scenarios, each carrying its rate (pills, slider, typed field) and rate variability plus term, the selected scenario driving the hero and repayment area, add duplicating the current inputs, rename inline, and remove offering Undo."
+verify = "Three scenarios sit side by side and a fourth cannot be added; selecting one moves the hero to its rate, term, and variability; remove restores through Undo."
+covers = ["HB-8"]
+# order: after 3 — the hero/rate area is shared; scenarios would drive the simple hero just as well.
+after = [3]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 5
+type = "story"
+title = "Rate-stress table and stress check"
+description = "Adds the \"What's left if rates misbehave\" table - one row per scenario rate plus the hatched +3 pp stress row, each the monthly amount left after repayments and home costs - and the stress check that passes (\"Survives a 3% rate jump\") only when what is left after usual spending at the stress rate is at least zero, distinct from the hero's before-spending figure."
+verify = "The rows match a hand calculation including the +3 pp row, and the pass chip flips when usual spending crosses the line at the stress rate."
+covers = ["HB-6"]
+after = [4]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 6
+type = "story"
+title = "Properties you already own: use the equity or sell"
+description = "For each shared property with both a valuation and a loan balance renders a card (Value/Loan/Rent/Yours) with a Use equity | Sell it choice stored on the active scenario: equity adds value x 80% LVR less the loan, times the ownership share, to the deposit while rent counts as income at 80% x share and the repayment becomes a commitment; selling adds value - 2.5% selling costs - loan - CGT estimate, times the ownership share, to the deposit and drops rent and repayments, CGT being (sale - selling costs - cost base) halved when held over 12 months, times the fy_config CGT estimate rate, none when kind = home; extends the seed block with one property for equity and one for selling, and mutes a property the partner cannot see as \"Not in shared plans\", feeding nothing."
+verify = "Equity and sell figures match hand calculations including the CGT halving and share scaling with one scenario using equity and another selling, the toggle persists per scenario, and a one-side-private property shows the muted card and changes neither partner's figures."
+covers = ["HB-7"]
+after = [2, 3, 5]
+hitl = false
+risk = "high"
+references = ["seed module template — tools/seed/src/modules/investment-property.ts", "property scope precedent — packages/db/src/repositories/properties.ts visibleProperty"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Saved plans: store the headline, recompute the rest"
+description = "Adds the home_plan table (name, created_by, inputs JSON, scenarios JSON, headline JSON, no person_id - shared by both per AD-28, and the headline snapshot is the only stored figure per D4) with save-as-named-plan and rows listing saved plans, reopening showing the saved headline beside today's recalculation from the saved inputs, inputs made private since dropping out with \"Some inputs are no longer shared\", saving a change creating a new plan, and the empty saved-plans copy."
+verify = "A saved plan shows its snapshot beside a recalculated column; after an input account is flipped private, reopening drops that input with the message; saving a change lists both plans with the older headline unchanged."
+covers = ["HB-9"]
+after = [6]
+hitl = false
+risk = "high"
+
+[[entry]]
+id = 8
+type = "story"
+title = "Home buying glimpse on Cash flow"
+description = "Adds the glimpse beside latest transactions on /cash-flow - the latest saved plan, or the live default, at today's rate - with its lead sentence, figure, fortnight sub-line, rate pills that change the figures in place, repayments and left-for-actual-life tiles, and \"Open planner\" carrying the selection into /planning/home-buying; its payload is subject to HB-10 byte-identity."
+verify = "The glimpse reflects the latest saved plan, the pills change its figures without navigation, and Open planner lands on the planner with the same scenario selected."
+covers = ["HB-13"]
+after = [7]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 9
+type = "story"
+title = "Privacy suite: planner routes and byte-identical shared scope"
+description = "Registers every planner route in the route manifest read()/write() and extends the privacy scenarios in the Kestrel Lane pattern so that with a loan and a property flipped private by one partner, the other partner's planner responses and the cash-flow response carrying a saved plan stay byte-identical, the owner sees \"Not in shared plans\", and a test proves no planner route opens an outbound call."
+verify = "The privacy suite passes with the new scenario legs asserting byte-identity including /cash-flow, and the no-outbound-call assertion holds."
+covers = ["HB-10", "HB-11"]
+after = [8]
+hitl = false
+risk = "high"
+references = ["scenario precedent — apps/server/src/privacy/privacy-scenarios.ts Kestrel Lane", "manifest — apps/server/src/privacy/route-manifest.ts"]
+
+[[entry]]
+id = 10
+type = "story"
+title = "Refactor sweep"
+description = "Cleans up the planner's domain, API, and UI from this epic's build records and the review findings deferred during it; cleanup only."
+verify = "Lint, typecheck, and unit tests pass, and every deferred finding is resolved or recorded."
+covers = []
+after = [9]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 11
+type = "story"
+title = "End-to-end home buying journey and axe"
+description = "One Playwright journey in the accounts project that writes a saved plan - sign in, tune an assumption chip, build scenarios, use equity on a property, save a plan, reopen it beside today's figures, and check the cash-flow glimpse - plus axe AA light and dark and 320 px reflow for /planning/home-buying and /cash-flow, asserting the estimate captions."
+verify = "The journey and both routes' axe audits run green against a seeded server."
+covers = []
+after = [10]
+hitl = false
+risk = "medium"
+references = ["journey precedent — e2e/loans-property-journey.spec.ts", "axe route loop — e2e/axe.spec.ts"]
+
+[[entry]]
+id = 12
+type = "story"
+title = "Release v0.2.12 and deploy"
+description = "Runs scripts/release.sh v0.2.12 from a green develop through page, tag, release workflow, backup gate, upgrade of the home server, and acceptance, recording everything in docs/release-v0.2.12.md."
+verify = "CI (lint, types, unit, migration, Playwright, axe on its routes) is green on the release tag, and the planner loads on /planning/home-buying on the home server."
+covers = []
+after = [11]
+hitl = true
+risk = "high"
+
+[[entry]]
+id = 13
+type = "story"
+title = "M3 gate: the planner on our real data"
+description = "A person checks the deployed planner on the household's real data and confirms one full budget cycle is tracked for both of us, recording the outcome in the epic's Notes as a dated Decision: line."
+verify = "A dated Decision: line in this epic records both gate checks - planner working on real data, full budget cycle tracked for both - as passing."
+covers = []
+after = [12]
+hitl = true
+risk = "medium"
