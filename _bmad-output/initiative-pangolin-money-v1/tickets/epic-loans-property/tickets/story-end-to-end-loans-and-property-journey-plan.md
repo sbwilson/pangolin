@@ -3,7 +3,7 @@ title: 'End-to-end loans and property journey'
 type: 'feature'
 ticket: '12'
 created: '2026-11-30'
-status: 'built'
+status: done
 baseline_revision: 'e2fdf9f14a2fd1c23aec46dfc3cad05757b73339'
 route: 'full'
 route_source: 'auto'

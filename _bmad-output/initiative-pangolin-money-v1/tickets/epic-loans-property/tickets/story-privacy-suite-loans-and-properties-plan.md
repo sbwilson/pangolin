@@ -3,7 +3,7 @@ title: 'Privacy suite: loans and properties'
 type: 'feature'
 ticket: '10'
 created: '2026-11-29'
-status: 'built'
+status: done
 baseline_revision: 'bd55c3ee3eaacf93ae63ed1af14b9fcd465d5af3'
 route: 'full'
 route_source: 'auto'

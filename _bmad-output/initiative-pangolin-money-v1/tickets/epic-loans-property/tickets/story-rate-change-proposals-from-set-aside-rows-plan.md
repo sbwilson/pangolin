@@ -3,7 +3,7 @@ title: '14.6: Rate-change proposals from set-aside rows'
 type: 'feature'
 ticket: '6'
 created: '2026-11-28'
-status: 'built'
+status: done
 baseline_revision: 'c650d5cda59cb75cf87499edd7df4e800d28d2e1'
 route: 'full'
 route_source: 'auto'

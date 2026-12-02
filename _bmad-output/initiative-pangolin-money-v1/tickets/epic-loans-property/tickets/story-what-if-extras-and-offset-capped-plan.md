@@ -3,7 +3,7 @@ title: '14.4: What-if extras and offset, capped'
 type: 'feature'
 ticket: '4'
 created: '2026-11-27'
-status: 'built'
+status: done
 baseline_revision: '77f2c3da354b7fb22dbc52ce5efb9aa49d7c359f'
 route: 'full'
 route_source: 'auto'

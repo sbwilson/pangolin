@@ -3,7 +3,7 @@ title: '14.7: Property table and links'
 type: 'feature'
 ticket: '7'
 created: '2026-11-28'
-status: 'built'
+status: done
 baseline_revision: 'b5f278ee4a76a54329d9cdd2d9e280fafe18d1b7'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: '14.3: Balance over time and where repayments went'
 type: 'feature'
 ticket: '3'
 created: '2026-11-27'
-status: 'built'
+status: done
 baseline_revision: 'cb6a8836e757cd02cf15ec96c593636f820ff1e0'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: '14.9: Properties card and Property detail'
 type: 'feature'
 ticket: '9'
 created: '2026-11-29'
-status: 'built'
+status: done
 baseline_revision: '1db6451e8c39ad5bdf7dc4dde73c5ff44d69804b'
 route: 'full'
 route_source: 'auto'

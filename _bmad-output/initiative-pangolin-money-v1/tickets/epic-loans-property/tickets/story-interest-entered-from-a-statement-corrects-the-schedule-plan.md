@@ -3,7 +3,7 @@ title: '14.2 Interest entered from a statement corrects the schedule'
 type: 'feature'
 ticket: '2'
 created: '2026-11-27'
-status: 'built'
+status: done
 baseline_revision: '5ed2df490ccceb5f7e8ad6c064a030e20078f9ae'
 route: 'full'
 route_source: 'auto'

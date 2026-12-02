@@ -3,7 +3,7 @@ title: '14.8: Property figures: net cash, LVR, gearing'
 type: 'feature'
 ticket: '8'
 created: '2026-11-29'
-status: 'built'
+status: done
 baseline_revision: 'a39a33ca5216688d50e7d3bea8ffd390d8a8009c'
 route: 'full'
 route_source: 'auto'

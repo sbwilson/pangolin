@@ -3,7 +3,7 @@ title: 'Release v0.2.11 and deploy'
 type: 'chore'
 ticket: '13'
 created: '2026-12-01'
-status: 'built'
+status: done
 baseline_revision: '294a74ef53a784da5296f8a31985cc754154aecd'
 route: 'oneshot'
 route_source: 'auto'

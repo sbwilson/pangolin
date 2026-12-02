@@ -3,7 +3,7 @@ title: '14.5: Add loan by hand'
 type: 'feature'
 ticket: '5'
 created: '2026-11-28'
-status: 'built'
+status: done
 baseline_revision: 'f54b8acaf8d3fab282f967c1a128f5aa2edd6931'
 route: 'full'
 route_source: 'auto'
