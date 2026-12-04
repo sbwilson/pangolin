@@ -43,6 +43,7 @@ function account(id: string, type: AccountRow["type"], isPrivate = false): Accou
     closedOn: null,
     isSavings: false,
     lowBalanceThresholdCents: 0,
+    creditLimitCents: null,
     createdAt: STAMP,
     updatedAt: STAMP,
   };

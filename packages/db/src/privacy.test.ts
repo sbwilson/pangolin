@@ -1,4 +1,5 @@
-// The privacy core on real SQLite (AD-3, AD-4, AD-5): hidden names, the transfer label, scoped
+// The privacy core on real SQLite (AD-3, AD-4, AD-5): hidden names, the shared planner scope
+// (AD-28), the transfer label, scoped
 // payees, deleted rows, the audit read and a missing viewer on every scoped table. The memory
 // mirror is held to the same answers by `classification-repos.test.ts`.
 import { mkdtempSync, rmSync } from "node:fs";
@@ -33,15 +34,20 @@ import {
 import { systemViewer } from "@pangolin/app/system-viewer";
 import type { Id } from "@pangolin/shared";
 import { Temporal } from "@pangolin/shared/temporal";
+import { type BetterSQLite3Database, drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadMigrations, migrate, packageMigrationsDir } from "./migrate.ts";
 import { type Db, openDatabase } from "./open.ts";
+import { sharedScope } from "./privacy.ts";
+import { account } from "./schema/account.ts";
+import { transaction } from "./schema/transaction.ts";
 import { createUnitOfWork } from "./unit-of-work.ts";
 
 const now = Temporal.Instant.from("2026-09-27T00:00:00Z");
 
 let dir: string;
 let db: Db;
+let orm: BetterSQLite3Database;
 let sys: UseCaseContext;
 let a: Id<"Person">;
 let b: Id<"Person">;
@@ -60,6 +66,7 @@ const as = (id: Id<"Person">, day = "2026-09-27"): UseCaseContext => ({
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "pangolin-privacy-"));
   db = openDatabase(join(dir, "test.sqlite"));
+  orm = drizzle({ client: db });
   migrate(db, loadMigrations(packageMigrationsDir));
   let ms = now.epochMilliseconds;
   base = {
@@ -228,6 +235,72 @@ describe("deleted rows", () => {
     expect(names(as(a))).toEqual(["kept"]);
     expect(names(sys)).toEqual(["kept"]);
     expect(as(a).uow.read((r) => r.accounts.list(as(a).viewer).map((x) => x.id))).toEqual([shared]);
+  });
+});
+
+describe("sharedScope", () => {
+  /** The account names `sharedScope(account.id)` matches, alphabetically. */
+  const scopedNames = (): string[] =>
+    orm
+      .select({ name: account.name })
+      .from(account)
+      .where(sharedScope(account.id))
+      .orderBy(account.name)
+      .all()
+      .map((row) => row.name);
+
+  it("matches the live non-private accounts and no private one", () => {
+    createAccount(sys, {
+      name: "Joint savings",
+      type: "savings",
+      currency: "AUD",
+      isPrivate: false,
+      owners: [
+        { personId: a, shareBp: 6000 },
+        { personId: b, shareBp: 4000 },
+      ],
+    });
+    expect(scopedNames()).toEqual(["Joint", "Joint savings"]);
+    db.prepare("UPDATE account SET deleted_at = ? WHERE name = 'Joint savings'").run("t");
+    db.prepare("UPDATE account SET deleted_at = ? WHERE id = ?").run("t", shared);
+    expect(scopedNames()).toEqual([]);
+  });
+
+  it("is the intersection of both partners' visible accounts, whatever the viewer", () => {
+    // The same fragment answers for A, for B and for the system viewer: exactly the accounts
+    // both partners see. A private account is visible to its owner alone, so it drops out.
+    const seenBy = (ctx: UseCaseContext) =>
+      ctx.uow
+        .read((repos) => repos.accounts.list(ctx.viewer))
+        .map((row) => row.id)
+        .sort();
+    const intersection = seenBy(as(a)).filter((id) => seenBy(as(b)).includes(id));
+    const scoped = orm
+      .select({ id: account.id })
+      .from(account)
+      .where(sharedScope(account.id))
+      .all()
+      .map((row) => row.id)
+      .sort();
+    expect(scoped).toEqual(intersection);
+  });
+
+  it("filters another table's account column to the shared accounts", () => {
+    createTransaction(as(a), txn(shared, "shared buy"));
+    createTransaction(as(a), txn(privateA, "private buy"));
+    const descriptions = orm
+      .select({ descriptionRaw: transaction.descriptionRaw })
+      .from(transaction)
+      .where(sharedScope(transaction.accountId))
+      .orderBy(transaction.descriptionRaw)
+      .all()
+      .map((row) => row.descriptionRaw);
+    expect(descriptions).toEqual(["shared buy"]);
+  });
+
+  it("takes no viewer parameter", () => {
+    // One argument, the column: a viewer cannot enter the clause, so no figure can depend on it.
+    expect(sharedScope.length).toBe(1);
   });
 });
 

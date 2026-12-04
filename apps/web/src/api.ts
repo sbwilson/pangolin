@@ -2197,3 +2197,75 @@ export async function upsertForecastAssumptions(
 ): Promise<ForecastAssumptions> {
   return await sendJson<ForecastAssumptions>("PUT", "/api/planning/forecast-assumptions", patch);
 }
+
+// — Story 15.1: the home buying planner. The types mirror `planning/home-buying.ts` field for
+// field; the client never recomputes a figure — fortnights included (HB-12).
+
+/** Where an input's number came from: pulled off the shared data, or typed over it. */
+export type HomeBuyingSource = "fromPangolin" | "typed";
+
+/** The resolved inputs behind the "What we're working with" card. */
+export interface HomeBuyingInputsView {
+  readonly takeHomeMonthlyCents: number | null;
+  readonly takeHomeFortnightlyCents: number | null;
+  /** Null in the empty planner; the field shows its placeholder instead of $0.00. */
+  readonly usualSpendingMonthlyCents: number | null;
+  /** Null when no typed deposit, no deposit goal and no savings pool backs it. */
+  readonly depositCents: number | null;
+  readonly homeCostsMonthlyCents: number;
+  readonly termYears: number;
+  readonly annualRatePercent: string;
+  readonly tags: {
+    /** Null beside a null figure: nothing was measured and nothing was typed. */
+    readonly takeHome: HomeBuyingSource | null;
+    readonly usualSpending: HomeBuyingSource | null;
+    readonly deposit: HomeBuyingSource | null;
+    readonly rate: HomeBuyingSource;
+  };
+  /** What the deposit default is: a shared goal's name, `"savings pool"`, or null when typed or blank. */
+  readonly depositSource: string | null;
+}
+
+/** The hero figures; every cent the server's walk agreed with. */
+export interface HomeBuyingHero {
+  readonly borrowCents: number;
+  readonly repaymentMonthlyCents: number;
+  readonly repaymentFortnightlyCents: number;
+  readonly leftForActualLifeFortnightlyCents: number;
+  readonly leftForActualLifeMonthlyCents: number;
+  readonly placeUpToCents: number;
+}
+
+/** The repayment calculator's answer for one amount at one rate. */
+export interface HomeBuyingCalculator {
+  readonly amountCents: number;
+  readonly annualRatePercent: string;
+  readonly repaymentMonthlyCents: number;
+  readonly repaymentFortnightlyCents: number;
+}
+
+/** One compute-only plan: `empty` prompts typed income, `noHeadroom` warns instead of a hero. */
+export interface HomeBuyingPlan {
+  readonly asOf: string;
+  readonly status: "empty" | "noHeadroom" | "ok";
+  readonly inputs: HomeBuyingInputsView;
+  readonly hero: HomeBuyingHero | null;
+  readonly calculator: HomeBuyingCalculator;
+  readonly nextPayDate: string | null;
+}
+
+/** The typed overrides of a plan request; empty means ask for the defaults. */
+export type HomeBuyingOverrides = Partial<{
+  readonly takeHomeFortnightlyCents: number;
+  readonly usualSpendingMonthlyCents: number;
+  readonly depositCents: number;
+  readonly homeCostsMonthlyCents: number;
+  readonly termYears: number;
+  readonly annualRatePercent: string;
+  readonly calculatorAmountCents: number;
+}>;
+
+/** Asks for one plan (story 15.1); compute-only, refusals throw `ApiError`, nothing is stored. */
+export async function fetchHomeBuying(overrides: HomeBuyingOverrides): Promise<HomeBuyingPlan> {
+  return sendJson<HomeBuyingPlan>("POST", "/api/planning/home-buying", overrides);
+}

@@ -226,9 +226,13 @@ export function AppSidebar({ me, signOut, className }: AppSidebarProps) {
             <span>Goals</span>
           </Link>
 
-          <span
-            aria-disabled="true"
-            className="flex cursor-default items-center gap-3 rounded-lg px-3 py-1.5 text-sm text-muted-foreground"
+          <Link
+            to="/planning/home-buying"
+            className="flex items-center gap-3 rounded-lg px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            activeProps={{
+              className: "bg-accent font-semibold text-primary",
+              "aria-current": "page",
+            }}
           >
             <svg
               width="16"
@@ -244,7 +248,7 @@ export function AppSidebar({ me, signOut, className }: AppSidebarProps) {
               <path d="M3 11l9-7 9 7M5 9.5V20h14V9.5M10 20v-6h4v6" />
             </svg>
             <span>Home buying</span>
-          </span>
+          </Link>
 
           <Link
             to="/planning/forecast"

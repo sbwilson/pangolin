@@ -78,6 +78,7 @@ function createTestContext(viewerPersonId: string = "person-a"): {
       closedOn: null,
       isSavings: false,
       lowBalanceThresholdCents: 0,
+      creditLimitCents: null,
       createdAt: "2026-09-01T00:00:00Z",
       updatedAt: "2026-09-01T00:00:00Z",
     },

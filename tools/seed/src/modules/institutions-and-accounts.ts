@@ -16,6 +16,9 @@ export { ACCOUNT_KEYS, INSTITUTION_KEYS } from "./catalogue.ts";
  */
 export const FORECAST_WARNING_THRESHOLD_CENTS = 6_000_000;
 
+/** The card's stated limit ($10,000.00): the seeded figure behind story 15.1's credit column. */
+export const JOINT_CARD_CREDIT_LIMIT_CENTS = 1_000_000;
+
 const INSTITUTIONS: readonly InstitutionCreatedEvent[] = [
   {
     type: "institution.created",
@@ -52,6 +55,7 @@ export const institutionsAndAccounts: SeedModule = {
         isPrivate?: boolean;
         isSavings?: boolean;
         lowBalanceThresholdCents?: number;
+        creditLimitCents?: number;
       } = {},
     ): AccountCreatedEvent => ({
       type: "account.created",
@@ -66,6 +70,9 @@ export const institutionsAndAccounts: SeedModule = {
       ...(options.lowBalanceThresholdCents === undefined
         ? {}
         : { lowBalanceThresholdCents: options.lowBalanceThresholdCents }),
+      ...(options.creditLimitCents === undefined
+        ? {}
+        : { creditLimitCents: options.creditLimitCents }),
     });
     const even = [
       { person: a, shareBp: 5000 },
@@ -103,6 +110,7 @@ export const institutionsAndAccounts: SeedModule = {
         "credit_card",
         INSTITUTION_KEYS.harbour,
         even,
+        { creditLimitCents: JOINT_CARD_CREDIT_LIMIT_CENTS },
       ),
       // Unequal ownership: 60% / 40%.
       account(

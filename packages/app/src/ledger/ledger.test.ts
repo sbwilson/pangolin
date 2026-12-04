@@ -184,6 +184,7 @@ describe("ledger.createTransaction with a payee", () => {
           openedOn: null,
           isSavings: false,
           lowBalanceThresholdCents: 0,
+          creditLimitCents: null,
           createdAt: clock.now().toString(),
           updatedAt: clock.now().toString(),
         },

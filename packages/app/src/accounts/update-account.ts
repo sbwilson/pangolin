@@ -37,6 +37,8 @@ export const updateAccountInput = z
     isSavings: z.boolean().optional(),
     /** The forecast's low-balance warning line in cents. Omitted keeps the stored value. */
     lowBalanceThresholdCents: z.int().nonnegative().optional(),
+    /** A credit limit in cents. Omitted keeps the stored value. */
+    creditLimitCents: z.int().nonnegative().optional(),
     /** Replaces every owner and share, with the same validation as create. */
     owners: ownersInput.optional(),
   })
@@ -91,6 +93,7 @@ export function updateAccount(ctx: UseCaseContext, input: UpdateAccountInput): A
       closedOn,
       isSavings: parsed.isSavings ?? before.isSavings,
       lowBalanceThresholdCents: parsed.lowBalanceThresholdCents ?? before.lowBalanceThresholdCents,
+      creditLimitCents: parsed.creditLimitCents ?? before.creditLimitCents,
       updatedAt: at,
     };
     tx.accounts.update(after);

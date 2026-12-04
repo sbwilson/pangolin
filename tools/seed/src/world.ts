@@ -74,6 +74,8 @@ export interface WorldAccount {
   readonly isSavings: boolean;
   /** The account's low-balance warning threshold in cents; omitted means unset (0). */
   readonly lowBalanceThresholdCents?: number;
+  /** A credit limit in cents, stated by the institution; omitted means unset (null). */
+  readonly creditLimitCents?: number;
 }
 
 /** A default category named by its group and its own name, e.g. `Food` / `Groceries`. */

@@ -74,6 +74,8 @@ const VIEWERLESS: Readonly<Record<string, string>> = {
   "AccountRepo.insert": "a new account and its owners; the use case sets the scope",
   "AccountRepo.update": "the use case found the account with findVisible first",
   "AccountRepo.replaceOwners": "the use case found the account with findVisible first",
+  "AccountRepo.listShared":
+    "the shared planner read (AD-28): live non-private accounts, the both-partners intersection, so the clause takes no viewer",
   "TransactionRepo.insert": "a new row; the use case checked the account with findVisible",
   "PropertyRepo.insert":
     "a new row; the use case checked the value and loan accounts with accounts.findVisible",
@@ -135,6 +137,8 @@ const VIEWERLESS: Readonly<Record<string, string>> = {
   "PayAnchorRepo.insert": "a new pay anchor; the use case enforces person scope",
   "PayAnchorRepo.findHouseholdAnchor":
     "reads the designated household pay anchor row for shared budget and calendar calculations, visible to all household members",
+  "PayAnchorRepo.listShared":
+    "the shared planner read (AD-28): anchors whose deposit account is live and non-private, a clause with no viewer because no figure may depend on one",
   "PayAnchorRepo.update": "the use case checked the pay anchor through the viewer",
   "PayAnchorRepo.deleteForPerson": "hard-deletes the leaver's pay anchor (the leave)",
   "ForecastAssumptionRepo.upsert":
@@ -173,6 +177,8 @@ const VIEWERLESS: Readonly<Record<string, string>> = {
   "GoalRepo.update": "the use case checked the goal through the viewer",
   "GoalRepo.delete": "the use case checked the goal through the viewer",
   "GoalRepo.deleteForPerson": "hard-deletes the leaver's personal goals (the leave)",
+  "GoalRepo.listShared":
+    "the shared planner read (AD-28): goals with `personId IS NULL` are household rows, identical for both partners",
   "AllocationStageRepo.insert": "a new stage; the use case enforces person or shared pool scope",
   "AllocationStageRepo.update": "the use case checked the stage through the viewer",
   "AllocationStageRepo.delete": "the use case checked the stage through the viewer",

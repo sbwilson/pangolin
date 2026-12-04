@@ -206,7 +206,14 @@ export function MobileNav({ signOut, className }: MobileNavProps) {
               </svg>
               <span>Goals</span>
             </button>
-            <span className="flex cursor-default items-center gap-3 py-3 text-sm text-muted-foreground opacity-60">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveSheet(null);
+                void navigate({ to: "/planning/home-buying" });
+              }}
+              className="flex items-center gap-3 py-3 text-sm text-foreground hover:text-primary transition-colors text-left"
+            >
               <svg
                 width="16"
                 height="16"
@@ -221,7 +228,7 @@ export function MobileNav({ signOut, className }: MobileNavProps) {
                 <path d="M3 11l9-7 9 7M5 9.5V20h14V9.5M10 20v-6h4v6" />
               </svg>
               <span>Home buying</span>
-            </span>
+            </button>
             <button
               type="button"
               onClick={() => {

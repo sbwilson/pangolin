@@ -124,6 +124,18 @@ export function createGoalRepo(orm: Orm, check: () => void): GoalRepo {
         .all() as GoalRow[];
     },
 
+    listShared: () => {
+      check();
+      // The household's own goals: `personId IS NULL` is this table's shared scope (AD-28).
+      // Nobody's personal goal joins the answer, whatever the viewer.
+      return orm
+        .select()
+        .from(goal)
+        .where(isNull(goal.personId))
+        .orderBy(asc(goal.priority), asc(goal.createdAt))
+        .all() as GoalRow[];
+    },
+
     deleteForPerson: (personId: Id<"Person">) => {
       check();
       orm.delete(goal).where(eq(goal.personId, personId)).run();

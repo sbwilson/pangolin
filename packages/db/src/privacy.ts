@@ -44,6 +44,17 @@ export function publicAccountId(column: SQLiteColumn): SQL {
   return sql`${column} IN (SELECT ${account.id} FROM ${account} WHERE ${account.deletedAt} IS NULL AND ${account.isPrivate} = 0)`;
 }
 
+/**
+ * The planner read contract (AD-28, home-buying.md §Data scope): `column IN (the ids of the live,
+ * non-private accounts)` — the intersection of both partners' visible accounts, identical for
+ * every viewer, so one partner's private data never moves a shared figure. The home-buying
+ * planner reads nothing outside it; grepping `sharedScope` finds every shared read. Takes no
+ * viewer parameter — and takes none by design, because a viewer must not change the answer.
+ */
+export function sharedScope(column: SQLiteColumn): SQL {
+  return publicAccountId(column);
+}
+
 /** Live transactions of visible accounts. Throws without a viewer. Not name-aware. */
 export function liveVisibleTxn(viewer: Viewer | undefined): SQL {
   const accounts = visibleAccounts(viewer);

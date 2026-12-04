@@ -65,6 +65,7 @@ function setup() {
     closedOn: null,
     isSavings: false,
     lowBalanceThresholdCents: 0,
+    creditLimitCents: null,
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
   });
@@ -358,6 +359,7 @@ describe("suggestion review actions", () => {
         closedOn: null,
         isSavings: false,
         lowBalanceThresholdCents: 0,
+        creditLimitCents: null,
         createdAt: "2026-01-01T00:00:00.000Z",
         updatedAt: "2026-01-01T00:00:00.000Z",
       },
@@ -372,6 +374,7 @@ describe("suggestion review actions", () => {
         closedOn: null,
         isSavings: false,
         lowBalanceThresholdCents: 0,
+        creditLimitCents: null,
         createdAt: "2026-01-01T00:00:00.000Z",
         updatedAt: "2026-01-01T00:00:00.000Z",
       },

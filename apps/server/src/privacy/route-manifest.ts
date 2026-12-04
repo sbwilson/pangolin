@@ -355,6 +355,17 @@ export const MANIFEST: readonly ManifestEntry[] = [
   // Net-worth projection (story 8.5): per-viewer assets, anchors, assumptions and open loans;
   // a partner's private loan and private assumptions never move another person's lines.
   read("/api/planning/forecast-net-worth"),
+  // Story 15.1: the borrowing hero, compute-only (HB-11) and shared-scope only (AD-28) — every
+  // read is the both-partners intersection, so A and B get byte-identical plans. Nothing is
+  // stored; the body carries only optional typed overrides of already-derived inputs.
+  {
+    kind: "person",
+    method: "POST",
+    path: "/api/planning/home-buying",
+    access: "read",
+    params: {},
+    body: () => ({ annualRatePercent: "6.09" }),
+  },
   read("/api/ledger/transactions"),
   // Search: the list filtered by `q` through the FTS5 index; the hidden-name and scoped-name
   // exclusion is applied on the viewer's projection at query time, never stored in the index.

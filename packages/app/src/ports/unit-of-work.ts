@@ -294,6 +294,11 @@ export interface AccountRow {
   readonly isSavings: boolean;
   /** The forecast's low-balance warning line in cents; 0 means unset. Never negative. */
   readonly lowBalanceThresholdCents: number;
+  /**
+   * A credit limit in cents where the institution states one; null while none is recorded
+   * (story 15.1 lands the column; the borrowing maths that reads it is a later entry).
+   */
+  readonly creditLimitCents: number | null;
   /** UTC ISO-8601 timestamp. */
   readonly createdAt: string;
   /** UTC ISO-8601 timestamp. */
@@ -319,12 +324,19 @@ export interface AccountRepo {
   findVisible(viewer: Viewer, id: string): AccountRow | undefined;
   /** The accounts `viewer` may see, oldest first. Throws when given no viewer. */
   list(viewer: Viewer): AccountRow[];
+  /**
+   * The live, non-private accounts — the ones both partners see — oldest first, whatever the
+   * viewer (AD-28, home-buying.md §Data scope). The home-buying planner reads its accounts
+   * through this and nothing else: no viewer enters the query, so no figure can depend on one.
+   */
+  listShared(): AccountRow[];
   /** Whether any account exists (deleted ones included). */
   any(): boolean;
   /** The owners of an account, by person ID. */
   owners(accountId: string): AccountOwnerRow[];
   /**
-   * Overwrites the mutable columns (name, privacy, institution, dates, savings flag, `updatedAt`)
+   * Overwrites the mutable columns (name, privacy, institution, dates, savings flag, low-balance
+   * threshold, credit limit, `updatedAt`)
    * of the account with `row.id`. Throws when there is no such live account; callers find it
    * with `findVisible` first.
    */
@@ -794,6 +806,17 @@ export interface TransactionRepo {
    * Ordered by person id. Throws without a viewer.
    */
   sharedFigures(viewer: Viewer, today: string, range: DayRange): SharedFigures;
+  /**
+   * What the household spent on categorised shared expenses over `range` (inclusive, pending and
+   * posted alike): the splits classed `expense` by `flowKind` (AD-23) that carry a category of
+   * their own and whose beneficiary is `shared`, on accounts that are live and not private — the
+   * shared-budget shape of the `suggested-limit` read (AD-7/AD-22). The category gate is the
+   * split's, not the header's: an uncategorised split, a personal-beneficiary split, a transfer,
+   * a saving and an investment never count. A private counterpart is classed hidden, so the
+   * answer does not depend on `viewer` beyond requiring one. The home-buying usual spending
+   * reads it. Throws without a viewer.
+   */
+  sharedCategorisedSpendCents(viewer: Viewer, today: string, range: DayRange): number;
   /**
    * The signed sum of the splits of the live (soft-deletion is the only removal, as in
    * `balanceAsOf` — pending and posted alike) transactions `viewer` may see on the accounts in
@@ -1375,6 +1398,12 @@ export interface PayAnchorRepo {
   findByPersonId(viewer: Viewer, personId: Id<"Person">): PayAnchorRow | undefined;
   findHouseholdAnchor(): PayAnchorRow | undefined;
   listVisible(viewer: Viewer): readonly PayAnchorRow[];
+  /**
+   * The anchors whose deposit account is live and non-private — the ones both partners see —
+   * whoever asks (AD-28). The planner's take-home comes from here, so one partner's private
+   * pay account can never move the other's figures.
+   */
+  listShared(): readonly PayAnchorRow[];
   deleteForPerson(personId: Id<"Person">): void;
 }
 
@@ -1772,6 +1801,11 @@ export interface GoalRepo {
   delete(id: Id<"Goal">): boolean;
   findById(viewer: Viewer, id: Id<"Goal">): GoalRow | undefined;
   listVisible(viewer: Viewer): GoalRow[];
+  /**
+   * The household's own goals — `personId IS NULL` — whoever asks (AD-28). A shared goal is
+   * the same row for both partners; a personal goal is not shared data and never appears.
+   */
+  listShared(): GoalRow[];
   deleteForPerson(personId: Id<"Person">): void;
 }
 
@@ -2392,7 +2426,7 @@ export interface ReadRepos {
   >;
   readonly audit: Pick<AuditRepo, "listVisible" | "ownerChanges">;
   readonly reviewItems: Pick<ReviewItemRepo, "listOpenFor" | "countSharedVisibleOpen">;
-  readonly accounts: Pick<AccountRepo, "findVisible" | "list" | "owners" | "any">;
+  readonly accounts: Pick<AccountRepo, "findVisible" | "list" | "listShared" | "owners" | "any">;
   readonly transactions: Pick<
     TransactionRepo,
     | "listVisible"
@@ -2404,6 +2438,7 @@ export interface ReadRepos {
     | "propertyMonths"
     | "merchantLeaks"
     | "sharedFigures"
+    | "sharedCategorisedSpendCents"
     | "sumSplitCents"
     | "countBefore"
     | "dayNets"
@@ -2461,7 +2496,7 @@ export interface ReadRepos {
   >;
   readonly payAnchors: Pick<
     PayAnchorRepo,
-    "findByPersonId" | "findHouseholdAnchor" | "listVisible"
+    "findByPersonId" | "findHouseholdAnchor" | "listVisible" | "listShared"
   >;
   readonly forecastAssumptions: Pick<ForecastAssumptionRepo, "get" | "listMortgages">;
   readonly loans: Pick<LoanRepo, "findTerms" | "listRateChanges" | "listInterestEntries">;
@@ -2471,7 +2506,7 @@ export interface ReadRepos {
     "findById" | "listVisible" | "calculateSpent" | "calculateHistoricalSpent"
   >;
   readonly recurringSeries: Pick<RecurringSeriesRepo, "findById" | "listVisible">;
-  readonly goals: Pick<GoalRepo, "findById" | "listVisible">;
+  readonly goals: Pick<GoalRepo, "findById" | "listVisible" | "listShared">;
   readonly stages: Pick<AllocationStageRepo, "findById" | "listVisible">;
   readonly goalRules: Pick<GoalRuleRepo, "findById" | "listForStage" | "listVisible">;
   readonly goalAllocations: Pick<

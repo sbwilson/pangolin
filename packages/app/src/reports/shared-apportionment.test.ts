@@ -80,6 +80,7 @@ function build(uow: UnitOfWork, setting: HouseholdSettingsRow["sharedAttribution
     closedOn: null,
     isSavings: false,
     lowBalanceThresholdCents: 0,
+    creditLimitCents: null,
     createdAt: T,
     updatedAt: T,
   });

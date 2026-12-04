@@ -1001,6 +1001,11 @@ test.describe("WCAG 1.4.10 320 px reflow audit", () => {
     { path: "/net-worth", name: "Net worth", testId: "net-worth-kpis" },
     { path: "/planning/budgets", name: "Budgets", testId: "budget-summary-line" },
     { path: "/planning/goals", name: "Goals & Savings", testId: "goals-scope-filters" },
+    {
+      path: "/planning/home-buying",
+      name: "How much can we borrow?",
+      testId: "hero-card",
+    },
     { path: "/planning/forecast", name: "Forecast", testId: "forecast-warning" },
     { path: "/planning/forecast?mode=networth", name: "Forecast", testId: "assumption-chips" },
   ] as const;
@@ -1025,6 +1030,11 @@ test.describe("WCAG 1.4.10 320 px reflow audit", () => {
         // the other routes keep the strict one-match check.
         const row = page.getByTestId(testId);
         await expect(testId === "forecast-warning" ? row.first() : row).toBeVisible();
+        // The home-buying hero fetches on mount, so `hero-card` is up before its figures are:
+        // wait for the settled borrow number, then audit what the shopper actually reads.
+        if (path === "/planning/home-buying") {
+          await expect(page.getByTestId("hero-borrow")).toBeVisible();
+        }
 
         const overflow = await page.evaluate(() => ({
           scrollWidth: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),

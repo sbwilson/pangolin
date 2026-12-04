@@ -53,6 +53,7 @@ import {
   flowKindSql,
   liveVisibleTxn,
   requireViewer,
+  sharedScope,
   splitPropertyHidden,
   type TxnProjection,
   visibleAccounts,
@@ -90,6 +91,7 @@ const accountColumns = {
   closedOn: account.closedOn,
   isSavings: account.isSavings,
   lowBalanceThresholdCents: account.lowBalanceThresholdCents,
+  creditLimitCents: account.creditLimitCents,
   createdAt: account.createdAt,
   updatedAt: account.updatedAt,
 };
@@ -193,6 +195,17 @@ export function createAccountRepo(orm: Orm, check: () => void): AccountRepo {
         .all() as AccountRow[];
     },
 
+    listShared: () => {
+      check();
+      // No viewer: `sharedScope` is the live, non-private set both partners see (AD-28).
+      return orm
+        .select(accountColumns)
+        .from(account)
+        .where(sharedScope(account.id))
+        .orderBy(asc(account.createdAt), asc(account.id))
+        .all() as AccountRow[];
+    },
+
     any: () => {
       check();
       return orm.select({ id: account.id }).from(account).limit(1).get() !== undefined;
@@ -220,6 +233,7 @@ export function createAccountRepo(orm: Orm, check: () => void): AccountRepo {
           closedOn: row.closedOn,
           isSavings: row.isSavings,
           lowBalanceThresholdCents: row.lowBalanceThresholdCents,
+          creditLimitCents: row.creditLimitCents,
           updatedAt: row.updatedAt,
         })
         .where(and(eq(account.id, row.id), isNull(account.deletedAt)))
@@ -551,6 +565,37 @@ function sharedFigures(orm: Orm, viewer: Viewer, today: string, range: DayRange)
       .map((r) => ({ personId: r.personId as string, cents: Number(r.cents) || 0 }))
       .filter((r) => r.cents !== 0),
   };
+}
+
+/**
+ * What the household spent on categorised shared expenses over `range`: the splits classed
+ * `expense` by `flowKindSql` (AD-23, `publicOnly` — a counterpart in a private account is hidden
+ * for both partners) whose own `categoryId` is set and whose beneficiary is `shared`, on accounts
+ * that are live and not private — the shared-budget shape of the `suggested-limit` read
+ * (AD-7/AD-22). The category gate is the split's, not the header's: an uncategorised split, a
+ * personal-beneficiary split, a transfer, a saving and an investment never count. Sums in SQL.
+ */
+function sharedCategorisedSpend(orm: Orm, viewer: Viewer, today: string, range: DayRange): number {
+  const projection = visibleTxn(viewer, today);
+  const kind = flowKindSql(viewer, { publicOnly: true });
+  const row = orm
+    .select({
+      cents: sql<number>`coalesce(-sum(CASE WHEN ${kind} = 'expense' THEN ${split.amountCents} ELSE 0 END), 0)`,
+    })
+    .from(split)
+    .innerJoin(transaction, eq(transaction.id, split.transactionId))
+    .where(
+      and(
+        projection.where,
+        sql`${transaction.accountId} IN (SELECT ${account.id} FROM ${account} WHERE ${account.isPrivate} = 0)`,
+        gte(transaction.postedOn, range.from),
+        lte(transaction.postedOn, range.to),
+        isNotNull(split.categoryId),
+        eq(split.beneficiary, "shared"),
+      ),
+    )
+    .get();
+  return Number(row?.cents ?? 0) || 0;
 }
 
 /**
@@ -1104,6 +1149,12 @@ export function createTransactionRepo(orm: Orm, check: () => void): TransactionR
       requireViewer(viewer, "sharedFigures");
       check();
       return sharedFigures(orm, viewer, today, range);
+    },
+
+    sharedCategorisedSpendCents: (viewer, today, range) => {
+      requireViewer(viewer, "sharedCategorisedSpendCents");
+      check();
+      return sharedCategorisedSpend(orm, viewer, today, range);
     },
 
     sumSplitCents: (viewer, accountIds, categoryIds, range) => {

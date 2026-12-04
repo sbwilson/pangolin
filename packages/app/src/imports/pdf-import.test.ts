@@ -85,6 +85,7 @@ function setup() {
     closedOn: null,
     isSavings: false,
     lowBalanceThresholdCents: 0,
+    creditLimitCents: null,
     createdAt: now.toString(),
     updatedAt: now.toString(),
   });
@@ -793,6 +794,7 @@ describe("extractAndImportPdfStatement", () => {
       closedOn: "2024-09-10", // closed on 10 Sept
       isSavings: false,
       lowBalanceThresholdCents: 0,
+      creditLimitCents: null,
       createdAt: now.toString(),
       updatedAt: now.toString(),
     });

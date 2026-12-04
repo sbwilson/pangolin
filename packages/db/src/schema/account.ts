@@ -20,6 +20,11 @@ export const account = sqliteTable(
     isSavings: integer("is_savings", { mode: "boolean" }).notNull().default(false),
     /** The forecast's low-balance warning line (AD-11 reads it; 0 means unset). */
     lowBalanceThresholdCents: integer("low_balance_threshold_cents").notNull().default(0),
+    /**
+     * A credit limit in cents, where the institution states one (story 15.1 lands the column;
+     * the borrowing maths that reads it is a later entry). Null means no limit is recorded.
+     */
+    creditLimitCents: integer("credit_limit_cents"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
     deletedAt: text("deleted_at"),

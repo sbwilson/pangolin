@@ -34,6 +34,7 @@ function account(id: string, type: AccountRow["type"], closedOn: string | null =
     closedOn,
     isSavings: false,
     lowBalanceThresholdCents: 0,
+    creditLimitCents: null,
     createdAt: STAMP,
     updatedAt: STAMP,
   };

@@ -149,6 +149,7 @@ function scenario(uow: UnitOfWork) {
         closedOn: null,
         isSavings: false,
         lowBalanceThresholdCents: 0,
+        creditLimitCents: null,
         createdAt: T,
         updatedAt: T,
       };
@@ -664,6 +665,60 @@ describe("flowKind parity (AD-23)", () => {
     });
   });
 
+  it("sums the shared categorised spend alike on SQLite and in memory, for every viewer", () => {
+    const sqlite = scenario(createUnitOfWork(db));
+    const memoryUow = memoryUnitOfWork();
+    const memory = scenario(memoryUow);
+    const sqliteUow = createUnitOfWork(db);
+    const spend = (uow: UnitOfWork, viewer: Viewer, range: DayRange) =>
+      uow.read((r) => r.transactions.sharedCategorisedSpendCents(viewer, TODAY, range));
+    for (const [name, range] of Object.entries(RANGES)) {
+      const results = Object.entries(sqlite.viewers).map(([who, viewer]) => {
+        const fromSql = spend(sqliteUow, viewer, range);
+        expect(fromSql, `${who} ${name}`).toBe(
+          spend(memoryUow, memory.viewers[who] as Viewer, range),
+        );
+        return fromSql;
+      });
+      // Public accounts and a hidden counterpart: `shared` is nobody's private fact, so the
+      // same answer whoever asks.
+      expect(results[1], name).toBe(results[0]);
+      expect(results[2], name).toBe(results[0]);
+    }
+    // For B, who sees only public accounts, the figure is the categorised part of the expense
+    // rows of `flowBreakdown` — the same classification, gated on the split's own category,
+    // because every split the scenario builds benefits "shared".
+    for (const [name, range] of Object.entries(RANGES)) {
+      const breakdown = sqliteUow.read((r) =>
+        r.transactions.flowBreakdown(sqlite.viewers.B as Viewer, TODAY, range),
+      );
+      expect(spend(sqliteUow, sqlite.viewers.B as Viewer, range), name).toBe(
+        breakdown
+          .filter((row) => row.kind === "expense" && row.categoryId !== null)
+          .reduce((n, row) => n + row.cents, 0),
+      );
+    }
+    expect(spend(sqliteUow, sqlite.viewers.B as Viewer, RANGES.empty as DayRange)).toBe(0);
+    // The beneficiary gate: repointing one categorised expense at a person drops it from the
+    // read for both partners, while the beneficiary-blind breakdown still counts it.
+    const pick = sqlite.known.find(
+      (s) => s.group === "expense" && s.amountCents < 0 && expectedKind("B", s) === "expense",
+    )!;
+    const before = spend(sqliteUow, sqlite.viewers.B as Viewer, RANGES.wide as DayRange);
+    db.prepare(`UPDATE split SET beneficiary = ? WHERE id = ?`).run(sqlite.ids.personA, pick.id);
+    (memoryUow.state.splits.find((s) => s.id === pick.id)! as { beneficiary: string }).beneficiary =
+      memory.ids.personA;
+    expect(spend(sqliteUow, sqlite.viewers.B as Viewer, RANGES.wide as DayRange)).toBe(
+      before + pick.amountCents,
+    );
+    expect(spend(sqliteUow, sqlite.viewers.A as Viewer, RANGES.wide as DayRange)).toBe(
+      before + pick.amountCents,
+    );
+    expect(spend(memoryUow, memory.viewers.B as Viewer, RANGES.wide as DayRange)).toBe(
+      before + pick.amountCents,
+    );
+  });
+
   it("breaks flows down alike on SQLite and in memory, summing to the cash-flow totals", () => {
     const sqlite = scenario(createUnitOfWork(db));
     const memoryUow = memoryUnitOfWork();
@@ -779,6 +834,7 @@ describe("flowKind parity (AD-23)", () => {
             closedOn: null,
             isSavings: false,
             lowBalanceThresholdCents: 0,
+            creditLimitCents: null,
             createdAt: T,
             updatedAt: T,
           },
@@ -946,6 +1002,15 @@ describe("flowKind parity (AD-23)", () => {
     expect(() =>
       uow.read((r) =>
         r.transactions.sharedFigures(undefined as unknown as Viewer, TODAY, SEPTEMBER),
+      ),
+    ).toThrow(/viewer/);
+    expect(() =>
+      uow.read((r) =>
+        r.transactions.sharedCategorisedSpendCents(
+          undefined as unknown as Viewer,
+          TODAY,
+          SEPTEMBER,
+        ),
       ),
     ).toThrow(/viewer/);
     expect(() =>

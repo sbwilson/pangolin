@@ -370,6 +370,7 @@ export function createUnitOfWork(db: Db): UnitOfWork {
             accounts: {
               findVisible: repos.accounts.findVisible,
               list: repos.accounts.list,
+              listShared: repos.accounts.listShared,
               owners: repos.accounts.owners,
               any: repos.accounts.any,
             },
@@ -383,6 +384,7 @@ export function createUnitOfWork(db: Db): UnitOfWork {
               propertyMonths: repos.transactions.propertyMonths,
               merchantLeaks: repos.transactions.merchantLeaks,
               sharedFigures: repos.transactions.sharedFigures,
+              sharedCategorisedSpendCents: repos.transactions.sharedCategorisedSpendCents,
               sumSplitCents: repos.transactions.sumSplitCents,
               countBefore: repos.transactions.countBefore,
               dayNets: repos.transactions.dayNets,
@@ -451,6 +453,7 @@ export function createUnitOfWork(db: Db): UnitOfWork {
               findByPersonId: repos.payAnchors.findByPersonId,
               findHouseholdAnchor: repos.payAnchors.findHouseholdAnchor,
               listVisible: repos.payAnchors.listVisible,
+              listShared: repos.payAnchors.listShared,
             },
             forecastAssumptions: {
               get: repos.forecastAssumptions.get,
@@ -478,6 +481,7 @@ export function createUnitOfWork(db: Db): UnitOfWork {
             goals: {
               findById: repos.goals.findById,
               listVisible: repos.goals.listVisible,
+              listShared: repos.goals.listShared,
             },
             stages: {
               findById: repos.stages.findById,

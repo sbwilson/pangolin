@@ -5,6 +5,7 @@ import { cashFlowRoute } from "./routes/cash-flow.tsx";
 import { forecastRoute } from "./routes/forecast.tsx";
 import { goalsRoute } from "./routes/goals.tsx";
 import { homeRoute } from "./routes/home.tsx";
+import { homeBuyingRoute } from "./routes/home-buying.tsx";
 import { ledgerRoute } from "./routes/ledger.tsx";
 import { netWorthRoute } from "./routes/net-worth.tsx";
 import { recoverRoute } from "./routes/recover.tsx";
@@ -26,6 +27,7 @@ const routeTree = rootRoute.addChildren([
   transactionsRoute,
   budgetsRoute,
   goalsRoute,
+  homeBuyingRoute,
   forecastRoute,
   accountsRoute,
   accountRoute,

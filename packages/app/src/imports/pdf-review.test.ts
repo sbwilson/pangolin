@@ -58,6 +58,7 @@ function seedFailedPdfBatch(withReviewItem = true): Fixture {
     closedOn: null,
     isSavings: false,
     lowBalanceThresholdCents: 0,
+    creditLimitCents: null,
     createdAt: now.toString(),
     updatedAt: now.toString(),
   });

@@ -696,6 +696,7 @@ describe("statement generators integrated with importStatement", () => {
       closedOn: null,
       isSavings: false,
       lowBalanceThresholdCents: 0,
+      creditLimitCents: null,
       createdAt: now.toString(),
       updatedAt: now.toString(),
     });

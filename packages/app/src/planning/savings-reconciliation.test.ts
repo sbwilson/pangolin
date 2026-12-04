@@ -70,6 +70,7 @@ function accountRow(
     closedOn,
     isSavings: true,
     lowBalanceThresholdCents: 0,
+    creditLimitCents: null,
     createdAt: NOW,
     updatedAt: NOW,
   };

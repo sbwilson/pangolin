@@ -156,6 +156,7 @@ describe("End-to-end integration: extractAndImportPdfStatement with real pdf.js"
       closedOn: null,
       isSavings: false,
       lowBalanceThresholdCents: 0,
+      creditLimitCents: null,
       createdAt: now.toString(),
       updatedAt: now.toString(),
     });

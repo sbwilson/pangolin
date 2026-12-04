@@ -1234,6 +1234,13 @@ function accountRepo(working: MemoryState, check: () => void): AccountRepo {
         .filter((row) => accountVisible(working, viewer, row))
         .sort((a, b) => byText(`${a.createdAt}|${a.id}`, `${b.createdAt}|${b.id}`));
     },
+    listShared: () => {
+      check();
+      // The memory mirror of `sharedScope`: live and non-private, and no viewer enters it.
+      return working.accounts
+        .filter((row) => !row.isPrivate && !working.deleted.has(row.id))
+        .sort((a, b) => byText(`${a.createdAt}|${a.id}`, `${b.createdAt}|${b.id}`));
+    },
     any: () => {
       check();
       return working.accounts.length > 0;
@@ -1259,6 +1266,7 @@ function accountRepo(working: MemoryState, check: () => void): AccountRepo {
         closedOn: row.closedOn,
         isSavings: row.isSavings,
         lowBalanceThresholdCents: row.lowBalanceThresholdCents,
+        creditLimitCents: row.creditLimitCents,
         updatedAt: row.updatedAt,
       };
     },
@@ -2045,6 +2053,23 @@ function transactionRepo(working: MemoryState, check: () => void): TransactionRe
           .sort(([x], [y]) => byText(x, y))
           .map(([personId, cents]) => ({ personId, cents })),
       };
+    },
+    sharedCategorisedSpendCents: (viewer, today, range) => {
+      requireViewer(viewer);
+      requireDay(today, "sharedCategorisedSpendCents");
+      check();
+      let cents = 0;
+      for (const row of visibleRows(viewer)) {
+        if (row.postedOn < range.from || row.postedOn > range.to) continue;
+        const acct = working.accounts.find((a) => a.id === row.accountId);
+        if (acct === undefined || acct.isPrivate) continue;
+        for (const s of working.splits.filter((x) => x.transactionId === row.id)) {
+          if (s.categoryId === null) continue;
+          if (s.beneficiary !== "shared") continue;
+          if (splitFlowKindFor(working, viewer, row, s, true) === "expense") cents -= s.amountCents;
+        }
+      }
+      return cents || 0;
     },
     sumSplitCents: (viewer, accountIds, categoryIds, range) => {
       requireViewer(viewer);
@@ -3572,6 +3597,17 @@ function payAnchorRepo(working: MemoryState, check: () => void): PayAnchorRepo {
       if (viewer.kind === "system") return [...working.payAnchors];
       return working.payAnchors.filter((a) => a.personId === viewer.personId);
     },
+    listShared() {
+      check();
+      // The memory mirror of the SQL: an anchor is shared when its deposit account is.
+      const sharedAccount = (accountId: Id<"Account">): boolean => {
+        const account = working.accounts.find((a) => a.id === accountId);
+        return account !== undefined && !account.isPrivate && !working.deleted.has(account.id);
+      };
+      return working.payAnchors
+        .filter((a) => sharedAccount(a.accountId))
+        .sort((a, b) => byText(`${a.createdAt}|${a.id}`, `${b.createdAt}|${b.id}`));
+    },
     deleteForPerson(personId: Id<"Person">) {
       check();
       working.payAnchors = working.payAnchors.filter((a) => a.personId !== personId);
@@ -3932,6 +3968,13 @@ function goalRepo(working: MemoryState, check: () => void): GoalRepo {
         .filter(
           (g) => viewer.kind === "system" || g.personId === null || g.personId === viewer.personId,
         )
+        .sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt));
+    },
+    listShared: () => {
+      check();
+      // `personId IS NULL` is this table's shared scope (AD-28).
+      return working.goals
+        .filter((g) => g.personId === null)
         .sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt));
     },
     deleteForPerson: (personId) => {
@@ -4630,6 +4673,7 @@ export function memoryUnitOfWork(
         accounts: {
           findVisible: accountRepo(uow.state, check).findVisible,
           list: accountRepo(uow.state, check).list,
+          listShared: accountRepo(uow.state, check).listShared,
           owners: accountRepo(uow.state, check).owners,
           any: accountRepo(uow.state, check).any,
         },
@@ -4643,6 +4687,8 @@ export function memoryUnitOfWork(
           propertyMonths: transactionRepo(uow.state, check).propertyMonths,
           merchantLeaks: transactionRepo(uow.state, check).merchantLeaks,
           sharedFigures: transactionRepo(uow.state, check).sharedFigures,
+          sharedCategorisedSpendCents: transactionRepo(uow.state, check)
+            .sharedCategorisedSpendCents,
           sumSplitCents: transactionRepo(uow.state, check).sumSplitCents,
           countBefore: transactionRepo(uow.state, check).countBefore,
           dayNets: transactionRepo(uow.state, check).dayNets,
@@ -4751,6 +4797,7 @@ export function memoryUnitOfWork(
             payAnchorRepo(uow.state, check).findByPersonId(viewer, personId),
           findHouseholdAnchor: () => payAnchorRepo(uow.state, check).findHouseholdAnchor(),
           listVisible: (viewer) => payAnchorRepo(uow.state, check).listVisible(viewer),
+          listShared: () => payAnchorRepo(uow.state, check).listShared(),
         },
         forecastAssumptions: {
           get: (viewer, personId) => forecastAssumptionRepo(uow.state, check).get(viewer, personId),
@@ -4788,6 +4835,7 @@ export function memoryUnitOfWork(
         goals: {
           findById: (viewer, id) => goalRepo(uow.state, check).findById(viewer, id),
           listVisible: (viewer) => goalRepo(uow.state, check).listVisible(viewer),
+          listShared: () => goalRepo(uow.state, check).listShared(),
         },
         stages: {
           findById: (viewer, id) => allocationStageRepo(uow.state, check).findById(viewer, id),

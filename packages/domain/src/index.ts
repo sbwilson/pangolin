@@ -43,6 +43,12 @@ export {
 } from "./flows/flow-kind.ts";
 export { normaliseCommBankDescription } from "./normalise/commbank.ts";
 export {
+  borrowingPower,
+  fortnightlyToMonthlyCents,
+  monthlyToFortnightlyCents,
+  repaymentFor,
+} from "./planner/borrowing-power.ts";
+export {
   calculatePriceRisePercentage,
   getCadenceGraceDays,
   getPaymentMatchingWindow,

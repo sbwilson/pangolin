@@ -89,6 +89,7 @@ function setup() {
     closedOn: null,
     isSavings: false,
     lowBalanceThresholdCents: 0,
+    creditLimitCents: null,
     createdAt: now.toString(),
     updatedAt: now.toString(),
   });
@@ -121,6 +122,7 @@ function setup() {
     closedOn: null,
     isSavings: false,
     lowBalanceThresholdCents: 0,
+    creditLimitCents: null,
     createdAt: now.toString(),
     updatedAt: now.toString(),
   });
@@ -144,6 +146,7 @@ function setup() {
     closedOn: null,
     isSavings: false,
     lowBalanceThresholdCents: 0,
+    creditLimitCents: null,
     createdAt: now.toString(),
     updatedAt: now.toString(),
   });
@@ -1625,6 +1628,7 @@ bad-date,-20.00,Row 2 Bad Date
         closedOn: null,
         isSavings: false,
         lowBalanceThresholdCents: 0,
+        creditLimitCents: null,
         createdAt: now.toString(),
         updatedAt: now.toString(),
       });

@@ -1,0 +1,1 @@
+ALTER TABLE `account` ADD `credit_limit_cents` integer;

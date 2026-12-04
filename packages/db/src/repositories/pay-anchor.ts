@@ -1,6 +1,7 @@
 import type { PayAnchorRepo, PayAnchorRow, Viewer } from "@pangolin/app";
-import { eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
+import { sharedScope } from "../privacy.ts";
 import { householdSettings } from "../schema/household-settings.ts";
 import { payAnchor } from "../schema/pay-anchor.ts";
 
@@ -60,6 +61,16 @@ export function createPayAnchorRepo(orm: Orm, check: () => void): PayAnchorRepo 
         .select()
         .from(payAnchor)
         .where(eq(payAnchor.personId, viewer.personId))
+        .all() as PayAnchorRow[];
+    },
+    listShared: () => {
+      check();
+      // No viewer: the deposit account decides, and a live non-private one is seen by both.
+      return orm
+        .select()
+        .from(payAnchor)
+        .where(sharedScope(payAnchor.accountId))
+        .orderBy(asc(payAnchor.createdAt), asc(payAnchor.id))
         .all() as PayAnchorRow[];
     },
     deleteForPerson: (personId: any) => {

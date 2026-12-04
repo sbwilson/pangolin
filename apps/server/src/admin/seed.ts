@@ -147,6 +147,7 @@ const EVENT_SCHEMAS = {
     institution: key.nullable(),
     isSavings: z.boolean(),
     lowBalanceThresholdCents: z.int().min(0).optional(),
+    creditLimitCents: z.int().min(0).optional(),
   }),
   "tag.created": z.strictObject({
     type: z.literal("tag.created"),
@@ -726,6 +727,9 @@ function applyEvents(
           ...(event.lowBalanceThresholdCents === undefined
             ? {}
             : { lowBalanceThresholdCents: event.lowBalanceThresholdCents }),
+          ...(event.creditLimitCents === undefined
+            ? {}
+            : { creditLimitCents: event.creditLimitCents }),
         });
         accounts[event.key] = id;
         accountOwners.set(id, {

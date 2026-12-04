@@ -1,0 +1,351 @@
+// `planning.homeBuying` (story 15.1, home-buying.md): the simple borrowing hero, built only from
+// data both partners see. Every read goes through the shared scope (AD-28) — live non-private
+// accounts, the both-partners intersection — so the two people get byte-identical figures
+// whatever private data either holds. Compute-only (HB-11): nothing here persists or audits.
+// All money is integer cents and every rate a decimal string (AD-13); the maths itself is the
+// pure `domain/planner/borrowing-power` walk, and the web never sums a thing (HB-12).
+import {
+  borrowingPower,
+  fortnightlyToMonthlyCents,
+  monthlyToFortnightlyCents,
+  repaymentFor,
+} from "@pangolin/domain";
+import { Decimal } from "@pangolin/shared";
+import { Temporal } from "@pangolin/shared/temporal";
+import { z } from "zod";
+import type { UseCaseContext } from "../context.ts";
+import { AppError, parseInput } from "../errors.ts";
+import { ratePercentInput } from "../loans/loan-terms.ts";
+import { resolvePayCalendar } from "./pay-calendar.ts";
+
+/** The mockup's "today" rate: what the planner falls back to with no shared loan terms to read. */
+export const FALLBACK_ANNUAL_RATE_PERCENT = "6.09";
+
+/** The default loan term, in years, principal & interest — the mockup's "30 years". */
+export const DEFAULT_TERM_YEARS = 30;
+
+/** Where an input's number came from: pulled off the shared data, or typed over it. */
+export type HomeBuyingSource = "fromPangolin" | "typed";
+
+export const homeBuyingInput = z
+  .object({
+    /** Typed take-home in cents a fortnight — the cadence the field shows. */
+    takeHomeFortnightlyCents: z.int().nonnegative().optional(),
+    /** Typed usual spending in cents a month. */
+    usualSpendingMonthlyCents: z.int().nonnegative().optional(),
+    /** Typed deposit in cents; beats the shared deposit goal and the shared savings pool. */
+    depositCents: z.int().nonnegative().optional(),
+    /** Typed home costs in cents a month (rates and insurance). */
+    homeCostsMonthlyCents: z.int().nonnegative().optional(),
+    /** Loan term in whole years; omitted means 30, principal & interest. */
+    termYears: z.int().min(1).max(50).optional(),
+    /** Annual rate as a decimal-string percent (never a float, AD-13). */
+    annualRatePercent: ratePercentInput.optional(),
+    /** The repayment calculator's loan amount in cents; omitted means the hero's borrow. */
+    calculatorAmountCents: z.int().nonnegative().optional(),
+  })
+  .strict();
+export type HomeBuyingInput = z.input<typeof homeBuyingInput>;
+
+export interface HomeBuyingInputsView {
+  /** Both pays, monthly; null when no usable pay anchor exists and none was typed (the empty planner). */
+  readonly takeHomeMonthlyCents: number | null;
+  /** The same take-home the field shows, a fortnight; null beside the monthly null. */
+  readonly takeHomeFortnightlyCents: number | null;
+  /** Null in the empty planner — with no income there is nothing to spend against; blank field. */
+  readonly usualSpendingMonthlyCents: number | null;
+  /** Null when no typed deposit, no deposit goal and no savings pool backs it; blank field. */
+  readonly depositCents: number | null;
+  readonly homeCostsMonthlyCents: number;
+  readonly termYears: number;
+  readonly annualRatePercent: string;
+  readonly tags: {
+    /** Null beside a null figure: nothing was measured and nothing was typed. */
+    readonly takeHome: HomeBuyingSource | null;
+    readonly usualSpending: HomeBuyingSource | null;
+    readonly deposit: HomeBuyingSource | null;
+    /** `typed` also covers the fallback rate: it came from no shared loan. */
+    readonly rate: HomeBuyingSource;
+  };
+  /** What the deposit default is: a shared goal's name, `"savings pool"`, or null when typed or blank. */
+  readonly depositSource: string | null;
+}
+
+export interface HomeBuyingHero {
+  /** The largest principal the headroom repays within the term; whole cents. */
+  readonly borrowCents: number;
+  readonly repaymentMonthlyCents: number;
+  readonly repaymentFortnightlyCents: number;
+  /** Take-home − repayments − home costs, before usual spending: the hero sentence (HB-5). */
+  readonly leftForActualLifeFortnightlyCents: number;
+  /** The same figure monthly, for the tile. */
+  readonly leftForActualLifeMonthlyCents: number;
+  /** The "place up to about $X": borrow plus deposit. */
+  readonly placeUpToCents: number;
+}
+
+export interface HomeBuyingCalculator {
+  readonly amountCents: number;
+  readonly annualRatePercent: string;
+  readonly repaymentMonthlyCents: number;
+  readonly repaymentFortnightlyCents: number;
+}
+
+export interface HomeBuyingPlan {
+  /** `YYYY-MM-DD`: today by the clock. */
+  readonly asOf: string;
+  /**
+   * `empty`: no shared take-home and none typed — blank inputs prompting to type.
+   * `noHeadroom`: spending and home costs reach take-home — borrow $0, a warning, not a hero.
+   */
+  readonly status: "empty" | "noHeadroom" | "ok";
+  readonly inputs: HomeBuyingInputsView;
+  readonly hero: HomeBuyingHero | null;
+  readonly calculator: HomeBuyingCalculator;
+  /** The household pay calendar's next pay date (`YYYY-MM-DD`); null with no shared anchor. */
+  readonly nextPayDate: string | null;
+}
+
+/** The monthly figure from shared pay anchors: each net annualised (fortnightly ×26, monthly
+ * ×12 — the forecast's idiom) over 12, rounded once, half-even. */
+function monthlyTakeHomeCents(
+  anchors: readonly {
+    readonly cadence: "fortnightly" | "monthly";
+    readonly expectedNetCents: number | null;
+  }[],
+): number {
+  let annualIncomeCents = new Decimal(0);
+  for (const anchor of anchors) {
+    if (anchor.expectedNetCents === null) continue;
+    annualIncomeCents = annualIncomeCents.plus(
+      new Decimal(anchor.expectedNetCents).times(anchor.cadence === "fortnightly" ? 26 : 12),
+    );
+  }
+  return annualIncomeCents.dividedBy(12).toDecimalPlaces(0, Decimal.ROUND_HALF_EVEN).toNumber();
+}
+
+/**
+ * `planning.homeBuying`: the borrowing hero on shared data. Take-home is the usable pay anchors
+ * annualised to the month; usual spending is categorised shared-visible expense over the last
+ * 6 closed calendar months ÷ 6; the deposit is the shared deposit goal, else the shared savings
+ * pool; the default rate is the first shared home loan with terms and a rate series, current as
+ * of today. Each typed input beats its default and relabels itself "typed". Simple borrowing
+ * (no lender rules — later entries): headroom = take-home − spending − home costs, and the answer
+ * is the largest principal `mortgageSchedule` repays within the term at repayment = headroom; no
+ * headroom borrows nothing.
+ */
+export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): HomeBuyingPlan {
+  const parsed = parseInput(homeBuyingInput, input);
+  const viewer = ctx.viewer;
+  if (viewer.kind !== "person") throw new AppError("Unauthenticated", "Sign in first");
+
+  const today = ctx.clock.today();
+  const todayStr = today.toString();
+  const reads = ctx.uow.read((repos) => {
+    // Every gate is the shared scope (AD-28): these rows are the both-partners intersection,
+    // so the viewer below only picks the SQL clause it never varies on.
+    const accounts = repos.accounts.listShared();
+    const sharedIds = new Set<string>(accounts.map((a) => a.id));
+    // A pay anchor whose deposit account has closed brings no money in (HB-5's take-home reads
+    // only live accounts); the shared accounts are already loaded, so gate on them here.
+    const openIds = new Set<string>(accounts.filter((a) => a.closedOn === null).map((a) => a.id));
+    const anchors = repos.payAnchors.listShared().filter((a) => openIds.has(a.accountId));
+    const householdAnchor = repos.payAnchors.findHouseholdAnchor();
+    // The deposit default: the shared goal whose name says deposit, else the shared pool.
+    const depositGoal = repos.goals.listShared().find((g) => /deposit/i.test(g.name)) ?? null;
+    const goalCurrentCents = depositGoal
+      ? repos.goalAllocations.sumForGoal(viewer, depositGoal.id) -
+        repos.goalAdjustments.sumActiveForGoal(viewer, depositGoal.id)
+      : null;
+    let poolCents = 0;
+    for (const a of accounts) {
+      if (!a.isSavings || a.closedOn !== null) continue;
+      poolCents += repos.balanceSnapshots.balanceAsOf(viewer, a.id, todayStr) ?? 0;
+    }
+    // Usual spending: categorised shared-beneficiary expense over the last six closed calendar
+    // months, today's month excluded (the budget suggestion's "closed periods" and shared-budget
+    // reads). The split's own category and `shared` beneficiary gate it, not the header.
+    const range = {
+      from: today.with({ day: 1 }).subtract({ months: 6 }).toString(),
+      to: today.with({ day: 1 }).subtract({ days: 1 }).toString(),
+    };
+    const sharedSpendCents = repos.transactions.sharedCategorisedSpendCents(
+      viewer,
+      todayStr,
+      range,
+    );
+    // The default rate: the first shared home loan (oldest, in list order) that has terms, on
+    // its rate series as of today — the loan schedule's current-rate idiom. A series whose rows
+    // all start in the future names no current rate, so try the next loan.
+    let sharedRate: string | null = null;
+    for (const a of accounts) {
+      if (a.type !== "home_loan" || a.closedOn !== null) continue;
+      if (repos.loans.findTerms(a.id) === undefined) continue;
+      let current: string | null = null;
+      for (const row of repos.loans.listRateChanges(a.id)) {
+        if (row.effectiveFrom > todayStr) break;
+        current = row.rate;
+      }
+      if (current === null) continue;
+      sharedRate = current;
+      break;
+    }
+    return {
+      anchors,
+      householdAnchor,
+      sharedIds,
+      depositGoal,
+      goalCurrentCents,
+      poolCents,
+      sharedSpendCents,
+      sharedRate,
+    };
+  });
+
+  // Resolved inputs: typed beats pulled, and the tag records which it was. A null figure has no
+  // tag — nothing was measured and nothing was typed, so the page shows a blank field.
+  // No usable pay anchor and no typed figure leaves the take-home null — the empty planner.
+  let takeHomeMonthlyCents: number | null;
+  let takeHomeTag: HomeBuyingSource | null;
+  if (parsed.takeHomeFortnightlyCents !== undefined) {
+    takeHomeMonthlyCents = fortnightlyToMonthlyCents(parsed.takeHomeFortnightlyCents);
+    takeHomeTag = "typed";
+  } else if (reads.anchors.length === 0) {
+    takeHomeMonthlyCents = null;
+    takeHomeTag = null;
+  } else {
+    takeHomeMonthlyCents = monthlyTakeHomeCents(reads.anchors);
+    takeHomeTag = "fromPangolin";
+  }
+  const empty = takeHomeMonthlyCents === null;
+  // With no income there is nothing to spend against: the spending field stays blank too, and
+  // the page prompts for both (the empty planner).
+  let usualSpendingMonthlyCents: number | null;
+  let usualSpendingTag: HomeBuyingSource | null;
+  if (parsed.usualSpendingMonthlyCents !== undefined) {
+    usualSpendingMonthlyCents = parsed.usualSpendingMonthlyCents;
+    usualSpendingTag = "typed";
+  } else if (empty) {
+    usualSpendingMonthlyCents = null;
+    usualSpendingTag = null;
+  } else {
+    usualSpendingMonthlyCents = new Decimal(reads.sharedSpendCents)
+      .dividedBy(6)
+      .toDecimalPlaces(0, Decimal.ROUND_HALF_EVEN)
+      .toNumber();
+    usualSpendingTag = "fromPangolin";
+  }
+  // The deposit default: the goal when one exists (even at zero), else a pool that holds money;
+  // with neither the field is blank and asks to be typed.
+  let depositCents: number | null;
+  let depositTag: HomeBuyingSource | null;
+  if (parsed.depositCents !== undefined) {
+    depositCents = parsed.depositCents;
+    depositTag = "typed";
+  } else if (reads.goalCurrentCents !== null) {
+    depositCents = reads.goalCurrentCents;
+    depositTag = "fromPangolin";
+  } else if (reads.poolCents > 0) {
+    depositCents = reads.poolCents;
+    depositTag = "fromPangolin";
+  } else {
+    depositCents = null;
+    depositTag = null;
+  }
+  const depositSource =
+    parsed.depositCents !== undefined
+      ? null
+      : (reads.depositGoal?.name ?? (reads.poolCents > 0 ? "savings pool" : null));
+  const homeCostsMonthlyCents = parsed.homeCostsMonthlyCents ?? 0;
+  const termYears = parsed.termYears ?? DEFAULT_TERM_YEARS;
+  const termMonths = termYears * 12;
+  const annualRatePercent =
+    parsed.annualRatePercent ?? reads.sharedRate ?? FALLBACK_ANNUAL_RATE_PERCENT;
+  const rateTag: HomeBuyingSource =
+    parsed.annualRatePercent !== undefined || reads.sharedRate === null ? "typed" : "fromPangolin";
+
+  // The next pay date, lined to the household pay calendar: the designated household anchor
+  // when its deposit account is shared, else the first shared anchor.
+  const payAnchor =
+    reads.householdAnchor !== undefined && reads.sharedIds.has(reads.householdAnchor.accountId)
+      ? reads.householdAnchor
+      : reads.anchors[0];
+  let nextPayDate: string | null = null;
+  if (payAnchor !== undefined) {
+    const calendar = resolvePayCalendar(ctx, payAnchor);
+    const upcoming = calendar
+      .periodsBetween(today, today.add({ days: 59 }))
+      .find((period) => Temporal.PlainDate.compare(period.expectedPayDate, today) >= 0);
+    if (upcoming !== undefined) nextPayDate = upcoming.expectedPayDate.toString();
+  }
+
+  // The hero: simple headroom, the walk's answer, and left-for-actual-life before spending.
+  let status: HomeBuyingPlan["status"] = "ok";
+  let hero: HomeBuyingHero | null = null;
+  let heroBorrowCents = 0;
+  if (takeHomeMonthlyCents === null) {
+    status = "empty";
+  } else {
+    const headroomMonthlyCents =
+      takeHomeMonthlyCents - (usualSpendingMonthlyCents ?? 0) - homeCostsMonthlyCents;
+    if (headroomMonthlyCents <= 0) {
+      status = "noHeadroom";
+    } else {
+      heroBorrowCents = borrowingPower({
+        headroomMonthlyCents,
+        annualRatePercent,
+        termMonths,
+        startDate: today,
+      }).borrowCents;
+      const leftForActualLifeMonthlyCents =
+        takeHomeMonthlyCents - headroomMonthlyCents - homeCostsMonthlyCents;
+      hero = {
+        borrowCents: heroBorrowCents,
+        repaymentMonthlyCents: headroomMonthlyCents,
+        repaymentFortnightlyCents: monthlyToFortnightlyCents(headroomMonthlyCents),
+        leftForActualLifeFortnightlyCents: monthlyToFortnightlyCents(leftForActualLifeMonthlyCents),
+        leftForActualLifeMonthlyCents,
+        placeUpToCents: heroBorrowCents + (depositCents ?? 0),
+      };
+    }
+  }
+
+  // The repayment calculator: any amount, any rate — default to the hero's own borrow.
+  const calculatorAmountCents = parsed.calculatorAmountCents ?? heroBorrowCents;
+  const calculatorRepaymentMonthlyCents = repaymentFor({
+    amountCents: calculatorAmountCents,
+    annualRatePercent,
+    termMonths,
+    startDate: today,
+  }).repaymentMonthlyCents;
+
+  return {
+    asOf: todayStr,
+    status,
+    inputs: {
+      takeHomeMonthlyCents,
+      takeHomeFortnightlyCents:
+        takeHomeMonthlyCents === null ? null : monthlyToFortnightlyCents(takeHomeMonthlyCents),
+      usualSpendingMonthlyCents,
+      depositCents,
+      homeCostsMonthlyCents,
+      termYears,
+      annualRatePercent,
+      tags: {
+        takeHome: takeHomeTag,
+        usualSpending: usualSpendingTag,
+        deposit: depositTag,
+        rate: rateTag,
+      },
+      depositSource,
+    },
+    hero,
+    calculator: {
+      amountCents: calculatorAmountCents,
+      annualRatePercent,
+      repaymentMonthlyCents: calculatorRepaymentMonthlyCents,
+      repaymentFortnightlyCents: monthlyToFortnightlyCents(calculatorRepaymentMonthlyCents),
+    },
+    nextPayDate,
+  };
+}

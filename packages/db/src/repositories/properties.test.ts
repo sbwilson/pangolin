@@ -51,6 +51,7 @@ const account = (id: string, isPrivate: boolean, type: "property" | "home_loan")
   closedOn: null,
   isSavings: false,
   lowBalanceThresholdCents: 0,
+  creditLimitCents: null,
   createdAt: T,
   updatedAt: T,
 });

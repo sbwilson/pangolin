@@ -65,6 +65,7 @@ describe("planning/goals", () => {
       closedOn: null,
       isSavings: true,
       lowBalanceThresholdCents: 0,
+      creditLimitCents: null,
       createdAt: "2026-01-01T00:00:00Z",
       updatedAt: "2026-01-01T00:00:00Z",
     });
@@ -108,6 +109,7 @@ describe("planning/goals", () => {
       closedOn: null,
       isSavings: true,
       lowBalanceThresholdCents: 0,
+      creditLimitCents: null,
       createdAt: "2026-01-01T00:00:00Z",
       updatedAt: "2026-01-01T00:00:00Z",
     });
@@ -142,6 +144,7 @@ describe("planning/goals", () => {
       closedOn: null,
       isSavings: true,
       lowBalanceThresholdCents: 0,
+      creditLimitCents: null,
       createdAt: "2026-01-01T00:00:00Z",
       updatedAt: "2026-01-01T00:00:00Z",
     });

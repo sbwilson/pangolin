@@ -30,6 +30,8 @@ export const createAccountInput = z
     isSavings: z.boolean().optional(),
     /** The forecast's low-balance warning line in cents. Defaults to 0 (unset). */
     lowBalanceThresholdCents: z.int().nonnegative().optional(),
+    /** A credit limit in cents, where the institution states one. Defaults to null (unset). */
+    creditLimitCents: z.int().nonnegative().optional(),
   })
   .strict();
 export type CreateAccountInput = z.input<typeof createAccountInput>;
@@ -68,6 +70,7 @@ export function createAccount(ctx: UseCaseContext, input: CreateAccountInput): I
       closedOn: null,
       isSavings: parsed.isSavings ?? false,
       lowBalanceThresholdCents: parsed.lowBalanceThresholdCents ?? 0,
+      creditLimitCents: parsed.creditLimitCents ?? null,
       createdAt: at,
       updatedAt: at,
     };

@@ -44,6 +44,7 @@ function setup() {
       closedOn: null,
       isSavings: false,
       lowBalanceThresholdCents: 0,
+      creditLimitCents: null,
       createdAt: stamp,
       updatedAt: stamp,
     });

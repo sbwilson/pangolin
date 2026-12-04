@@ -881,6 +881,18 @@ export {
   updateStageInput,
 } from "./planning/goals.ts";
 export {
+  DEFAULT_TERM_YEARS,
+  FALLBACK_ANNUAL_RATE_PERCENT,
+  type HomeBuyingCalculator,
+  type HomeBuyingHero,
+  type HomeBuyingInput,
+  type HomeBuyingInputsView,
+  type HomeBuyingPlan,
+  type HomeBuyingSource,
+  homeBuying,
+  homeBuyingInput,
+} from "./planning/home-buying.ts";
+export {
   type GetPayAnchorInput,
   getPayAnchor,
   getPayAnchorInput,
