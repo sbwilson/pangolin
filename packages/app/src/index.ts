@@ -1092,6 +1092,8 @@ export {
   type ForecastAssumptionMortgageRow,
   type ForecastAssumptionRepo,
   type ForecastAssumptionRow,
+  type FyConfigRepo,
+  type FyConfigRow,
   type GoalAdjustmentRepo,
   type GoalAdjustmentRow,
   type GoalAllocationRepo,
@@ -1304,6 +1306,15 @@ export {
   STALE_BACKUP_MS,
   weeklyAt,
 } from "./system/backups.ts";
+export {
+  type FyConfigView,
+  type GetFyConfigInput,
+  getFyConfig,
+  getFyConfigInput,
+  type UpdateFyConfigInput,
+  updateFyConfig,
+  updateFyConfigInput,
+} from "./system/fy-config.ts";
 export {
   type HealthContext,
   type HealthInput,

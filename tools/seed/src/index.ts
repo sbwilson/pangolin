@@ -27,6 +27,7 @@ export {
   type CategoryRef,
   type EmittedEvent,
   emptyWorld,
+  type FyConfigSetEvent,
   type HouseholdSettingsEvent,
   type InstitutionCreatedEvent,
   type NameHiddenEvent,

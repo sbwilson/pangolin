@@ -12,6 +12,7 @@ import {
 } from "../api.ts";
 import { centsToText, parseCents } from "../lib/money.ts";
 import { useSignedIn } from "../session.tsx";
+import { FyConfigCard } from "./FyConfigCard.tsx";
 import { Button } from "./ui/button.tsx";
 import { DateInput } from "./ui/date-input.tsx";
 import { INPUT_CLASS_RING_DISABLED } from "./ui/input-class.ts";
@@ -426,6 +427,9 @@ export function HouseholdSettings() {
           </Button>
         </div>
       </form>
+
+      {/* Per-FY values (AD-10): hand-entered HEM and CGT estimate rate, shared by both partners. */}
+      <FyConfigCard />
     </div>
   );
 }

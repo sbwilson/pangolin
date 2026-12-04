@@ -460,6 +460,22 @@ export interface PropertyCreatedEvent extends WorldProperty {
   readonly type: "property.created";
 }
 
+/**
+ * One registered `fy_config` value for one FY (story 15.2, AD-10): the hand-entered per-FY
+ * config the home buying planner starts with. Applied through `updateFyConfig` as `cli:seed`,
+ * so every value is written and audited by its use case. The world itself tracks nothing:
+ * the value is a household fact, not a moving part of it.
+ */
+export interface FyConfigSetEvent {
+  readonly type: "fy-config.set";
+  /** The FY label from `shared/period` (AD-2: 2026 = FY2026). */
+  readonly fy: number;
+  /** A registered key of the shared registry (`@pangolin/shared/fy-config`). */
+  readonly key: string;
+  /** The key's typed value: integer cents for `hem`, a decimal-string percent for the rest. */
+  readonly value: number | string;
+}
+
 /** Everything a module may emit. Later epics add events here and to the server's loader. */
 export type SeedEvent =
   | PersonCreatedEvent
@@ -482,7 +498,8 @@ export type SeedEvent =
   | LoanTermsSetEvent
   | LoanRateChangeCreatedEvent
   | LoanInterestEntryCreatedEvent
-  | PropertyCreatedEvent;
+  | PropertyCreatedEvent
+  | FyConfigSetEvent;
 
 /** An event as it appears in the seed output: stamped with the module that emitted it. */
 export type EmittedEvent = SeedEvent & { readonly module: string };
@@ -809,6 +826,7 @@ export function applyEvents(world: World, events: readonly SeedEvent[]): World {
       case "transaction.name-hidden":
       case "transfer.grouped":
       case "loan.interest-entry.created":
+      case "fy-config.set":
         break;
     }
   }

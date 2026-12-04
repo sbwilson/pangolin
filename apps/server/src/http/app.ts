@@ -89,6 +89,7 @@ import {
   getBudget,
   getBudgetSummary,
   getForecastAssumptions,
+  getFyConfig,
   getGoalsSummary,
   getHouseholdSettings,
   getLlmRequestPreview,
@@ -193,6 +194,7 @@ import {
   updateBudget,
   updateCategory,
   updateCategoryGroup,
+  updateFyConfig,
   updateGoal,
   updateHouseholdSettings,
   updateInstitution,
@@ -457,6 +459,19 @@ export function createApi(deps: ApiDeps) {
       // Any of `baseCurrency`, `timezone`, `sharedAttribution`, `householdPayAnchorPersonId`.
       writable();
       return c.json(updateHouseholdSettings(ctx(c), await objectBody(c)), 200);
+    })
+    .get("/api/system/fy-config", (c) => {
+      // One FY value (AD-10): `fy` is the integer ending-year label, `key` a registered key;
+      // anything the registry does not know answers Validation in the use case.
+      return c.json(
+        getFyConfig(ctx(c), { fy: Number(c.req.query("fy")), key: c.req.query("key") ?? "" }),
+        200,
+      );
+    })
+    .patch("/api/system/fy-config", async (c) => {
+      // `{ fy, key, value }` for one registered key, typed by the shared registry (AD-13).
+      writable();
+      return c.json(updateFyConfig(ctx(c), await objectBody(c)), 200);
     })
     .get("/api/planning/pay-anchors", (c) => {
       // Per viewer (AD-22): only anchors visible to the viewer (own anchor).

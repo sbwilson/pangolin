@@ -40,6 +40,7 @@ import {
   setLoanTerms,
   type UnitOfWork,
   type UseCaseContext,
+  updateFyConfig,
   updateHouseholdSettings,
   updateHouseholdSettingsInput,
   upsertForecastAssumptions,
@@ -342,6 +343,16 @@ const EVENT_SCHEMAS = {
     purchasedOn: dateString.nullable().optional(),
     costBaseAdjustmentsCents: z.number().int().nullable().optional(),
   }),
+  "fy-config.set": z.strictObject({
+    type: z.literal("fy-config.set"),
+    module: moduleName,
+    /** The FY label from `shared/period` (AD-2: 2026 = FY2026). */
+    fy: z.number().int().positive(),
+    /** A registered key; `updateFyConfig` refuses what the shared registry does not know. */
+    key: z.string().min(1),
+    /** Integer cents (`hem`) or a decimal-string percent (`cgt_estimate_rate`). */
+    value: z.union([z.number(), z.string()]),
+  }),
 } as const;
 
 type EventType = keyof typeof EVENT_SCHEMAS;
@@ -499,6 +510,7 @@ function checkReferences(event: SeedEvent, known: SeedKnown, at: string): string
     case "loan.rate-change.created":
     case "loan.interest-entry.created":
     case "property.created":
+    case "fy-config.set":
       // Only the shared reference rules apply to these.
       break;
     case "institution.created":
@@ -996,6 +1008,11 @@ function applyEvents(
           });
         });
         properties[event.key] = row.id;
+        break;
+      }
+      case "fy-config.set": {
+        // One hand-entered per-FY placeholder (story 15.2), written and audited by its use case.
+        updateFyConfig(ctx, { fy: event.fy, key: event.key, value: event.value });
         break;
       }
     }

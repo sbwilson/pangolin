@@ -173,6 +173,8 @@ describe("applySeed", () => {
     expect(count("payee")).toBe(ex("classification.payeeCount"));
     expect(count('"transaction"')).toBe(ex("transfers-and-privacy.transactionCount"));
     expect(count("balance_snapshot")).toBe(ex("balance-snapshots.snapshotCount"));
+    // Story 15.2: the hand-entered per-FY placeholders, one row per (FY, key).
+    expect(count("fy_config")).toBe(ex("fy-config.valueCount"));
     expect(result).toMatchObject({
       accounts: count("account"),
       transactions: count('"transaction"'),
@@ -262,7 +264,10 @@ describe("applySeed", () => {
   });
 
   it("rejects an event the use case would reject, and a reused person key", () => {
-    const [first] = seed.events;
+    // The first person event, wherever the module order places it: the only kind with a colour.
+    const first = seed.events.find(
+      (e) => e.type === "person.created",
+    ) as (typeof seed.events)[number];
     const events = [first, { ...first, colour: "red" }, first];
     const error = rejection(() => applySeed(createUnitOfWork(db), deps(), withEvents(events)));
     expect(error.message).toContain("events.1.colour: Expected a #RRGGBB colour");
@@ -271,7 +276,9 @@ describe("applySeed", () => {
   });
 
   it("rejects unknown fields on an event", () => {
-    const [first] = seed.events;
+    const first = seed.events.find(
+      (e) => e.type === "person.created",
+    ) as (typeof seed.events)[number];
     expect(() => parseSeed(withEvents([{ ...first, extra: 1 }]))).toThrow(/events\.0/);
   });
 });
@@ -566,6 +573,7 @@ describe("atomicity", () => {
       '"transaction"',
       "split",
       "balance_snapshot",
+      "fy_config",
       "audit_log",
       "category_group",
     ]) {

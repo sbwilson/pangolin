@@ -158,7 +158,9 @@ export type SeedReferenceEvent =
       readonly valueAccount: string;
       /** The key of the `home_loan` account funding it; absent or null while it carries none. */
       readonly loanAccount?: string | null | undefined;
-    };
+    }
+  /** One `fy_config` value (AD-10): names no other event's key, so there is nothing to check. */
+  | { readonly type: "fy-config.set" };
 
 /** What the events checked so far created, by key. */
 export interface SeedKnown {

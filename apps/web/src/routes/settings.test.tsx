@@ -26,6 +26,8 @@ vi.mock("../api.ts", async (importOriginal) => ({
   leaveHousehold: vi.fn(),
   fetchHouseholdSettings: vi.fn(),
   updateSharedAttribution: vi.fn(),
+  fetchFyConfig: vi.fn().mockResolvedValue({ hem: null, cgtEstimateRate: null }),
+  updateFyConfig: vi.fn(),
   fetchLlmSettings: vi.fn(),
   fetchLlmRequestPreview: vi.fn(),
 }));

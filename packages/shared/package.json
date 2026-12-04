@@ -6,6 +6,7 @@
   "description": "Core: branded types, Zod schemas, money, period and FY maths, temporal",
   "exports": {
     ".": "./src/index.ts",
+    "./fy-config": "./src/fy-config.ts",
     "./period": "./src/period/index.ts",
     "./seed": "./src/seed-references.ts",
     "./temporal": "./src/temporal/index.ts"

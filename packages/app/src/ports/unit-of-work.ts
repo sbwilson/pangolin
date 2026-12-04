@@ -2359,6 +2359,34 @@ export interface LlmProviderRepo {
   findSafeForPurpose(purpose: LlmPurpose): LlmProviderSafeView | undefined;
 }
 
+/**
+ * `fy_config` (AD-10): one household-wide value per registered key per financial year — the
+ * hand-entered per-FY config (HEM, CGT estimate rate). Keys and value types live in the shared
+ * registry (`@pangolin/shared/fy-config`); this row stores the JSON text the registry validates.
+ */
+export interface FyConfigRow {
+  /** The financial year ending this FY (AD-2: 2026 = FY2026). */
+  readonly fy: number;
+  /** A registered key; the use cases that hold the registry are the only writers. */
+  readonly key: string;
+  /** The value as JSON text, typed by the registry when read. */
+  readonly valueJson: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/**
+ * `fy_config` (AD-10): household-wide, like `household_settings`, so no viewer is needed to
+ * reach a row. Only the `system` module's use cases and the seeder write.
+ */
+export interface FyConfigRepo {
+  get(fy: number, key: string): FyConfigRow | undefined;
+  /** The FY's rows, ordered by key. */
+  listForFy(fy: number): FyConfigRow[];
+  /** Inserts or replaces the value of `(fy, key)`. */
+  upsert(row: FyConfigRow): void;
+}
+
 /** Repositories bound to one open transaction. They throw once that transaction has ended. */
 export interface TxRepos {
   readonly householdSettings: HouseholdSettingsRepo;
@@ -2408,6 +2436,7 @@ export interface TxRepos {
   readonly goalDrawdowns: GoalDrawdownRepo;
   readonly goalAdjustments: GoalAdjustmentRepo;
   readonly planningSettings: PlanningSettingRepo;
+  readonly fyConfig: FyConfigRepo;
 }
 
 /** The read-only subset of `TxRepos`, for queries. */
@@ -2522,6 +2551,7 @@ export interface ReadRepos {
     "listForDrawdown" | "listActiveForGoal" | "listActiveForPool" | "sumActiveForGoal"
   >;
   readonly planningSettings: Pick<PlanningSettingRepo, "get">;
+  readonly fyConfig: Pick<FyConfigRepo, "get" | "listForFy">;
 }
 
 export interface UnitOfWork {

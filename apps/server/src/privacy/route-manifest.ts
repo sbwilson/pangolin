@@ -163,6 +163,13 @@ export const MANIFEST: readonly ManifestEntry[] = [
   system("/api/system/recovery-bundle", "Whether the recovery bundle is confirmed; no secrets."),
   system("/api/system/household", "Household settings row: currency, zone, FY start, attribution."),
   write("PATCH", "/api/system/household", { body: () => ({ sharedAttribution: "even" }) }),
+  system(
+    "/api/system/fy-config",
+    "Household-wide per-FY config values (AD-10): HEM cents and CGT estimate rate, the same for both partners.",
+  ),
+  write("PATCH", "/api/system/fy-config", {
+    body: () => ({ fy: 2025, key: "hem", value: 5250000 }),
+  }),
 
   // LLM provider configuration and request preview (AD-6).
   system(

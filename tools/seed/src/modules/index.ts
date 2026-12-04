@@ -3,6 +3,7 @@ import type { SeedModule } from "../module.ts";
 import { balanceSnapshots } from "./balance-snapshots.ts";
 import { budgetsAndBills } from "./budgets-and-bills.ts";
 import { classification } from "./classification.ts";
+import { fyConfig } from "./fy-config.ts";
 import { goalsAndSavings } from "./goals.ts";
 import { homeLoan } from "./home-loan.ts";
 import { institutionsAndAccounts } from "./institutions-and-accounts.ts";
@@ -13,6 +14,7 @@ import { transfersAndPrivacy } from "./transfers-and-privacy.ts";
 
 export const defaultModules: readonly SeedModule[] = [
   peopleAndHousehold,
+  fyConfig,
   institutionsAndAccounts,
   classification,
   ledgerTransactions,

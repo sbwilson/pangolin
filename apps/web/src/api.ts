@@ -1,4 +1,5 @@
 import type { AppType } from "@pangolin/server";
+import type { FyConfigKey } from "@pangolin/shared/fy-config";
 import { hc, type InferResponseType } from "hono/client";
 import type { TransactionsSearch } from "./routes/search.ts";
 
@@ -351,6 +352,54 @@ export async function updateSharedAttribution(
   sharedAttribution: SharedAttribution,
 ): Promise<HouseholdSettingsData> {
   return await updateHouseholdSettings({ sharedAttribution });
+}
+
+/** One FY's hand-entered values (`fy_config`, AD-10); `null` when unset, so a field renders blank. */
+export interface FyConfigData {
+  /** The HEM living-cost benchmark in integer cents. */
+  readonly hem: number | null;
+  /** The CGT estimate rate as a decimal-string percent (`"39"` is 39%). */
+  readonly cgtEstimateRate: string | null;
+}
+
+/** The registry's keys, straight from the shared registry so they widen with it (AD-13). */
+export type { FyConfigKey } from "@pangolin/shared/fy-config";
+
+/** One stored (FY, key) value; `Validation` from the server for a key it does not know. */
+async function fetchFyValue(fy: number, key: FyConfigKey): Promise<number | string | null> {
+  const res = await fetch(`/api/system/fy-config?fy=${fy}&key=${encodeURIComponent(key)}`);
+  if (!res.ok) throw await apiError(res);
+  const data = (await res.json()) as { value: number | string | null };
+  return data.value;
+}
+
+/** Reads the FY's HEM and CGT estimate rate together; throws `ApiError`. */
+export async function fetchFyConfig(fy: number): Promise<FyConfigData> {
+  const [hem, cgt] = await Promise.all([
+    fetchFyValue(fy, "hem"),
+    fetchFyValue(fy, "cgt_estimate_rate"),
+  ]);
+  // The registry types each key; anything else reads as unset rather than corrupting the form.
+  return {
+    hem: typeof hem === "number" ? hem : null,
+    cgtEstimateRate: typeof cgt === "string" ? cgt : null,
+  };
+}
+
+/** What a PATCH answers: the stored value for the one (FY, key) it wrote. */
+export interface FyConfigSaved {
+  readonly fy: number;
+  readonly key: string;
+  readonly value: number | string;
+}
+
+/** Sets one registered FY value; throws `ApiError` (400 when the registry refuses it). */
+export async function updateFyConfig(
+  fy: number,
+  key: FyConfigKey,
+  value: number | string,
+): Promise<FyConfigSaved> {
+  return await sendJson<FyConfigSaved>("PATCH", "/api/system/fy-config", { fy, key, value });
 }
 
 /** The Needs review list: one card per open item the signed-in person may see, oldest first. */

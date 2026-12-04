@@ -43,6 +43,7 @@ const SCOPED_REPOS = [
 /** `TxRepos` keys that hold no scoped data, each with its reason. Every other key is checked. */
 const UNSCOPED_REPOS: Readonly<Record<string, string>> = {
   householdSettings: "one household-wide row",
+  fyConfig: "household-wide per-FY values (AD-10), shared by both partners",
   person: "the household's two people, no ledger data",
   users: "logins and enrolment, no ledger data",
   setupLinks: "household setup links",

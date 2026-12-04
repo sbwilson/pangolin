@@ -38,6 +38,8 @@ import type {
   ForecastAssumptionMortgageRow,
   ForecastAssumptionRepo,
   ForecastAssumptionRow,
+  FyConfigRepo,
+  FyConfigRow,
   GoalAdjustmentRepo,
   GoalAdjustmentRow,
   GoalAllocationRepo,
@@ -203,6 +205,8 @@ export interface MemoryState {
   goalDrawdowns: GoalDrawdownRow[];
   goalAdjustments: GoalAdjustmentRow[];
   planningSettings: PlanningSettingRow[];
+  /** `fy_config` rows (AD-10): household-wide per-FY values, no person scope. */
+  fyConfig: FyConfigRow[];
 }
 
 export interface MemoryUnitOfWork extends UnitOfWork {
@@ -4138,6 +4142,33 @@ function planningSettingRepo(working: MemoryState, check: () => void): PlanningS
   };
 }
 
+/** `fy_config` (AD-10): household-wide, so every method ignores the viewer; both adapters agree. */
+function fyConfigRepo(working: MemoryState, check: () => void): FyConfigRepo {
+  return {
+    get: (fy, key) => {
+      check();
+      return working.fyConfig.find((r) => r.fy === fy && r.key === key);
+    },
+    listForFy: (fy) => {
+      check();
+      return working.fyConfig.filter((r) => r.fy === fy).sort((a, b) => byText(a.key, b.key));
+    },
+    upsert: (row) => {
+      check();
+      const idx = working.fyConfig.findIndex((r) => r.fy === row.fy && r.key === row.key);
+      if (idx === -1) {
+        working.fyConfig.push(row);
+      } else {
+        // Like the SQLite upsert: a replace keeps the row's `createdAt`.
+        working.fyConfig[idx] = {
+          ...row,
+          createdAt: working.fyConfig[idx]?.createdAt ?? row.createdAt,
+        };
+      }
+    },
+  };
+}
+
 function goalAllocationRepo(working: MemoryState, check: () => void): GoalAllocationRepo {
   return {
     insert: (row) => {
@@ -4475,6 +4506,7 @@ export function memoryUnitOfWork(
       goalDrawdowns: [],
       goalAdjustments: [],
       planningSettings: [],
+      fyConfig: [],
     },
     failAudit: false,
     transaction<T>(fn: (tx: TxRepos) => T): T {
@@ -4550,6 +4582,7 @@ export function memoryUnitOfWork(
         goalDrawdowns: [...uow.state.goalDrawdowns],
         goalAdjustments: [...uow.state.goalAdjustments],
         planningSettings: [...uow.state.planningSettings],
+        fyConfig: [...uow.state.fyConfig],
       };
       // The live state the repositories mutate; see the note on `snapshot`.
       const working = uow.state;
@@ -4601,6 +4634,7 @@ export function memoryUnitOfWork(
         llmProviders: llmProviderRepo(working, check),
         suggestions: suggestionRepo(working, check),
         payAnchors: payAnchorRepo(working, check),
+        fyConfig: fyConfigRepo(working, check),
         forecastAssumptions: forecastAssumptionRepo(working, check),
         loans: loansRepo(working, check),
         properties: propertiesRepo(working, check),
@@ -4876,6 +4910,10 @@ export function memoryUnitOfWork(
         },
         planningSettings: {
           get: (viewer, personId) => planningSettingRepo(uow.state, check).get(viewer, personId),
+        },
+        fyConfig: {
+          get: (fy, key) => fyConfigRepo(uow.state, check).get(fy, key),
+          listForFy: (fy) => fyConfigRepo(uow.state, check).listForFy(fy),
         },
       });
     },

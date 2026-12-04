@@ -46,6 +46,7 @@ import { auditHiddenUntil, auditPayeeHidden, visibleAudit } from "./privacy.ts";
 import { createRecoveryBundleRepo } from "./recovery-bundle-repo.ts";
 import { createBudgetRepo } from "./repositories/budget.ts";
 import { createForecastAssumptionRepo } from "./repositories/forecast-assumption.ts";
+import { createFyConfigRepo } from "./repositories/fy-config.ts";
 import {
   createAllocationStageRepo,
   createGoalAdjustmentRepo,
@@ -300,6 +301,7 @@ function txRepos(orm: Orm, scope: Scope): TxRepos {
     goalDrawdowns: createGoalDrawdownRepo(orm, () => guard(scope)),
     goalAdjustments: createGoalAdjustmentRepo(orm, () => guard(scope)),
     planningSettings: createPlanningSettingRepo(orm, () => guard(scope)),
+    fyConfig: createFyConfigRepo(orm, () => guard(scope)),
   };
 }
 
@@ -511,6 +513,10 @@ export function createUnitOfWork(db: Db): UnitOfWork {
             },
             planningSettings: {
               get: repos.planningSettings.get,
+            },
+            fyConfig: {
+              get: repos.fyConfig.get,
+              listForFy: repos.fyConfig.listForFy,
             },
           };
         },
