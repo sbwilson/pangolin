@@ -36,6 +36,7 @@ export default defineConfig({
             "auth.spec.ts",
             "restored.spec.ts",
             "cash-flow.spec.ts",
+            "home-buying.spec.ts",
             "spending.spec.ts",
             "net-worth.spec.ts",
             "spending-insight.spec.ts",
@@ -55,6 +56,8 @@ export default defineConfig({
         },
         // Reports read the ledger that ledger.spec seeds (once, into an empty ledger), so they run
         // after chromium has completed and seeded the ledger, and before import.spec mutates it.
+        // home-buying.spec belongs here for the same reason: its hero reads the seeded shared
+        // world (shared pay, deposit goal, shared property), so an empty database answers "empty".
         {
           name: "reports",
           testMatch: [
@@ -65,6 +68,7 @@ export default defineConfig({
             "budgets-and-bills.spec.ts",
             "goals.spec.ts",
             "forecast.spec.ts",
+            "home-buying.spec.ts",
           ],
           dependencies: ["chromium"],
           use: chrome,
