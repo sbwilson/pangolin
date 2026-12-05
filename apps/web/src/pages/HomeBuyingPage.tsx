@@ -1,14 +1,15 @@
-// `/planning/home-buying` (story 15.1): the borrowing hero on shared data. Every figure is the
-// server's; the web only formats and relays (HB-12) — typed fields and the rate slider post
-// debounced asks, the last plan stays on screen while one is in flight (dimmed to 60%), and a
-// failed recalc keeps the last figures with one plain message. Copy follows the mockup
-// (key-home-buying.html:233-290); lender estimates, scenarios, properties and saved plans are
-// later entries and deliberately absent.
+// `/planning/home-buying` (stories 15.1 + 15.3): the lender-style borrowing hero on shared
+// data. Every figure is the server's; the web only formats and relays (HB-12) — typed fields,
+// the rate slider and the five assumption chips post debounced asks, the last plan stays on
+// screen while one is in flight (dimmed to 60%), and a failed recalc keeps the last figures
+// with one plain message. Copy follows the mockup (key-home-buying.html:233-262); scenarios,
+// properties and saved plans are later entries and deliberately absent.
 import { useMemo, useState } from "react";
 import type { HomeBuyingOverrides } from "../api.ts";
 import { MascotIcon } from "../components/MascotLogo.tsx";
 import { useHomeBuying } from "../hooks/useHomeBuying.ts";
 import { formatWholeDollars, parseCents } from "../lib/money.ts";
+import { cn } from "../lib/utils.ts";
 
 /** Money text with thousands separators stripped — display, never arithmetic. */
 const parseMoney = (text: string): number | undefined => parseCents(text.replace(/[$,\s]/g, ""));
@@ -139,24 +140,203 @@ function Tile({ title, value, note, accent = false, testid }: TileProps) {
   );
 }
 
+// The "Lender-style estimate" card's assumptions row (story 15.3). The mockup's `.achip`
+// anatomy (:188-193): label, value, pencil; a 6px primary dot and a reset link once a value
+// differs from its default, and a row-end "Reset all". Inline class constants — the house
+// style, no generic Chip component.
+const CHIP_ROW = "mt-3 flex flex-wrap items-center gap-2";
+const CHIP =
+  "inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground";
+const CHIP_KEY = "text-muted-foreground";
+const CHIP_EDIT = "cursor-pointer";
+const CHIP_DOT = "inline-block size-[6px] shrink-0 rounded-full bg-primary";
+const CHIP_RESET = "ml-0.5 cursor-pointer text-xs text-primary underline";
+const CHIP_INPUT = "w-16 rounded border border-border bg-card px-1 py-0.5 text-xs tabular-nums";
+
+/** The mockup's pencil, the chip's edit affordance. */
+function ChipPencil() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 20h4L19 9l-4-4L4 16z" />
+      <path d="M13.5 6.5l4 4" />
+    </svg>
+  );
+}
+
+/** The five overridable lender assumptions, keyed by their wire names. */
+type ChipKey =
+  | "bufferPercentagePoints"
+  | "livingExpensesMonthlyCents"
+  | "rentIncludedPercent"
+  | "cardRatePercentPerMonth"
+  | "dtiMultiple";
+
+type ChipEdits = Pick<HomeBuyingOverrides, ChipKey>;
+
+/** Drop one chip's override; `undefined` is "back to the server's default". */
+function withoutEdit<K extends ChipKey>(edits: ChipEdits, key: K): ChipEdits {
+  const next = { ...edits };
+  delete next[key];
+  return next;
+}
+
+/** A decimal-string number inside `[min, max]`; anything else never reaches the request. */
+function decimalWithin(min: number, max: number) {
+  return (text: string): string | undefined =>
+    RATE_RE.test(text) && Number(text) >= min && Number(text) <= max ? text : undefined;
+}
+
+/**
+ * One chip value editing in place, the AssumptionChips idiom: commits on Enter or blur, only
+ * valid text ever reaches the server (invalid text keeps the editor open and marked), Escape
+ * cancels — and so does committing text unchanged, which must never record an override.
+ */
+function ChipEditor<V>(props: {
+  readonly label: string;
+  readonly initial: string;
+  readonly suffix: string | undefined;
+  readonly parse: (text: string) => V | undefined;
+  readonly onCommit: (value: V) => void;
+  readonly onCancel: () => void;
+}) {
+  const [text, setText] = useState(props.initial);
+  const [invalid, setInvalid] = useState(false);
+  const commit = () => {
+    // Untouched text is not an edit: committing the pre-fill would dot the chip and, on the
+    // living chip, pin the rounded whole-dollar echo as a real cents override.
+    if (text === props.initial) {
+      props.onCancel();
+      return;
+    }
+    const value = props.parse(text);
+    if (value === undefined) {
+      setInvalid(true);
+      return;
+    }
+    props.onCommit(value);
+  };
+  return (
+    <span className="inline-flex items-center gap-1">
+      <input
+        value={text}
+        aria-label={`${props.label} value`}
+        aria-invalid={invalid}
+        // biome-ignore lint/a11y/noAutofocus: the inline editor opens on the person's click
+        autoFocus
+        onChange={(event) => {
+          setText(event.target.value);
+          setInvalid(false);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") commit();
+          if (event.key === "Escape") props.onCancel();
+        }}
+        onBlur={commit}
+        className={cn(CHIP_INPUT, invalid && "border-destructive")}
+        data-testid={`chip-input-${props.label.toLowerCase().replace(/[^a-z]+/g, "-")}`}
+      />
+      {props.suffix !== undefined && <span aria-hidden="true">{props.suffix}</span>}
+    </span>
+  );
+}
+
+/** One `.achip`: label, value with the pencil, a dot and a reset once changed. */
+function LenderChip<V>(props: {
+  readonly testid: string;
+  readonly label: string;
+  readonly valueText: string;
+  readonly changed: boolean;
+  readonly editing: boolean;
+  readonly initial: string;
+  readonly suffix: string | undefined;
+  readonly parse: (text: string) => V | undefined;
+  readonly onEdit: () => void;
+  readonly onCommit: (value: V) => void;
+  readonly onCancel: () => void;
+  readonly onReset: () => void;
+}) {
+  return (
+    <span className={CHIP} data-testid={`lender-chip-${props.testid}`}>
+      <span className={CHIP_KEY}>{props.label}</span>
+      {props.editing ? (
+        <ChipEditor
+          label={props.label}
+          initial={props.initial}
+          suffix={props.suffix}
+          parse={props.parse}
+          onCommit={props.onCommit}
+          onCancel={props.onCancel}
+        />
+      ) : (
+        <button
+          type="button"
+          onClick={props.onEdit}
+          aria-label={`${props.label}: ${props.valueText}. Edit`}
+          className={CHIP_EDIT}
+        >
+          <span className="tabular-nums">{props.valueText}</span>
+          {props.changed && <span role="img" aria-label="changed" className={CHIP_DOT} />}
+          <ChipPencil />
+        </button>
+      )}
+      {/* While an editor is open its reset is hidden: clicking one would blur-commit first. */}
+      {props.changed && !props.editing && (
+        <button
+          type="button"
+          onClick={props.onReset}
+          aria-label={`Reset ${props.label.toLowerCase()}`}
+          className={CHIP_RESET}
+        >
+          reset
+        </button>
+      )}
+    </span>
+  );
+}
+
 /**
  * `/planning/home-buying`: what we could borrow, on data both partners can see. The hero card
- * carries the borrow figure, the "place up to" deposit line, the rate slider (4–10%, step 0.05,
- * slide or type) and the repayment / left-for-actual-life tiles; below sit the tagged inputs
- * card and the repayment calculator. No shared income opens the empty planner; no headroom
- * earns a plain warning instead of a hero number.
+ * carries the lender-style borrow figure, the "place up to" deposit line, the rate slider
+ * (4–10%, step 0.05, slide or type) and the repayment / left-for-actual-life tiles; below sit
+ * the "Lender-style estimate" card — five clickable assumption chips and the Simple /
+ * Lender-style / Debt-to-income tiles — the tagged inputs card and the repayment calculator.
+ * No shared income opens the empty planner; no headroom earns a plain warning instead of a
+ * hero number.
  */
 export function HomeBuyingPage() {
   const [fields, setFields] = useState<TypedFields>({});
-  const overrides = useMemo(() => buildOverrides(fields), [fields]);
+  // The assumption-chip overrides (story 15.3): page state and the request body only —
+  // nothing is stored, the server defaults what is absent.
+  const [chipEdits, setChipEdits] = useState<ChipEdits>({});
+  const [editingChip, setEditingChip] = useState<ChipKey | null>(null);
+  const overrides = useMemo(
+    () => ({ ...buildOverrides(fields), ...chipEdits }),
+    [fields, chipEdits],
+  );
   const state = useHomeBuying(overrides);
   const plan = state.plan;
 
   const setField = (key: FieldKey) => (text: string) =>
     setFields((before) => ({ ...before, [key]: text }));
 
+  const setChipEdit = <K extends ChipKey>(key: K, value: ChipEdits[K] | undefined) =>
+    setChipEdits((before) =>
+      value === undefined ? withoutEdit(before, key) : { ...before, [key]: value },
+    );
+
   const inputs = plan?.inputs;
   const hero = plan?.hero ?? null;
+  const lender = plan?.lender ?? null;
   const nextPayDate = plan?.nextPayDate ?? null;
   const rate = fields.annualRatePercent ?? inputs?.annualRatePercent ?? "6.09";
   // The slider carries the rate the plan applied; mid-typing it stays on the last applied one.
@@ -315,6 +495,153 @@ export function HomeBuyingPage() {
           />
         </div>
       </div>
+
+      {lender !== null && (
+        <div className="mt-4 rounded-xl border border-border bg-card p-4" data-testid="lender-card">
+          <h3 className="m-0 text-sm font-semibold">Lender-style estimate</h3>
+          <p className="m-0 mt-1 text-xs text-muted-foreground">
+            What a bank is likely to say, using rules lenders use. Estimates, not a lender&#8217;s
+            offer (sadly). Click any assumption to change it.
+          </p>
+          <div className={CHIP_ROW}>
+            <LenderChip
+              testid="buffer"
+              label="Assessment buffer"
+              valueText={`+${lender.bufferPercentagePoints}% (tests at ${lender.assessmentRatePercent}%)`}
+              changed={chipEdits.bufferPercentagePoints !== undefined}
+              editing={editingChip === "bufferPercentagePoints"}
+              initial={chipEdits.bufferPercentagePoints ?? lender.bufferPercentagePoints}
+              suffix="%"
+              parse={decimalWithin(0, 10)}
+              onEdit={() => setEditingChip("bufferPercentagePoints")}
+              onCommit={(value) => {
+                setChipEdit("bufferPercentagePoints", value);
+                setEditingChip(null);
+              }}
+              onCancel={() => setEditingChip(null)}
+              onReset={() => setChipEdit("bufferPercentagePoints", undefined)}
+            />
+            <LenderChip
+              testid="living"
+              label="Living expenses"
+              valueText={
+                lender.livingCostSource === "override"
+                  ? `${formatWholeDollars(lender.assessedLivingMonthlyCents)} a month`
+                  : lender.hemMonthlyCents === null
+                    ? `your spending (${formatWholeDollars(lender.assessedLivingMonthlyCents)})`
+                    : `higher of yours (${formatWholeDollars(inputs?.usualSpendingMonthlyCents ?? 0)}) or HEM (${formatWholeDollars(lender.hemMonthlyCents)})`
+              }
+              changed={chipEdits.livingExpensesMonthlyCents !== undefined}
+              editing={editingChip === "livingExpensesMonthlyCents"}
+              initial={echoDollars(
+                chipEdits.livingExpensesMonthlyCents ?? lender.assessedLivingMonthlyCents,
+              )}
+              suffix="a month"
+              parse={(text) => {
+                const cents = parseMoney(text);
+                return cents !== undefined && cents >= 0 && cents <= 10_000_000 ? cents : undefined;
+              }}
+              onEdit={() => setEditingChip("livingExpensesMonthlyCents")}
+              onCommit={(value) => {
+                setChipEdit("livingExpensesMonthlyCents", value);
+                setEditingChip(null);
+              }}
+              onCancel={() => setEditingChip(null)}
+              onReset={() => setChipEdit("livingExpensesMonthlyCents", undefined)}
+            />
+            <LenderChip
+              testid="rent"
+              label="Rent counted at"
+              valueText={`${lender.rentIncludedPercent}%`}
+              changed={chipEdits.rentIncludedPercent !== undefined}
+              editing={editingChip === "rentIncludedPercent"}
+              initial={chipEdits.rentIncludedPercent ?? lender.rentIncludedPercent}
+              suffix="%"
+              parse={decimalWithin(0, 100)}
+              onEdit={() => setEditingChip("rentIncludedPercent")}
+              onCommit={(value) => {
+                setChipEdit("rentIncludedPercent", value);
+                setEditingChip(null);
+              }}
+              onCancel={() => setEditingChip(null)}
+              onReset={() => setChipEdit("rentIncludedPercent", undefined)}
+            />
+            <LenderChip
+              testid="card"
+              label="Card limits"
+              valueText={`${lender.cardRatePercentPerMonth}% a month (${formatWholeDollars(
+                lender.sharedCardLimitsCents,
+              )} \u2192 ${formatWholeDollars(lender.cardCommitmentMonthlyCents)})`}
+              changed={chipEdits.cardRatePercentPerMonth !== undefined}
+              editing={editingChip === "cardRatePercentPerMonth"}
+              initial={chipEdits.cardRatePercentPerMonth ?? lender.cardRatePercentPerMonth}
+              suffix="% a month"
+              parse={decimalWithin(0, 10)}
+              onEdit={() => setEditingChip("cardRatePercentPerMonth")}
+              onCommit={(value) => {
+                setChipEdit("cardRatePercentPerMonth", value);
+                setEditingChip(null);
+              }}
+              onCancel={() => setEditingChip(null)}
+              onReset={() => setChipEdit("cardRatePercentPerMonth", undefined)}
+            />
+            <LenderChip
+              testid="dti"
+              label="Debt-to-income cap"
+              valueText={`${lender.dtiMultiple}\u00d7`}
+              changed={chipEdits.dtiMultiple !== undefined}
+              editing={editingChip === "dtiMultiple"}
+              initial={chipEdits.dtiMultiple ?? lender.dtiMultiple}
+              suffix="×"
+              parse={decimalWithin(1, 15)}
+              onEdit={() => setEditingChip("dtiMultiple")}
+              onCommit={(value) => {
+                setChipEdit("dtiMultiple", value);
+                setEditingChip(null);
+              }}
+              onCancel={() => setEditingChip(null)}
+              onReset={() => setChipEdit("dtiMultiple", undefined)}
+            />
+            {Object.keys(chipEdits).length > 0 && (
+              <button
+                type="button"
+                onClick={() => setChipEdits({})}
+                className={CHIP_RESET}
+                data-testid="lender-reset-all"
+              >
+                Reset all
+              </button>
+            )}
+          </div>
+          <div className="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-3" aria-live="polite">
+            <Tile
+              title="Simple calculator"
+              value={formatWholeDollars(lender.simpleBorrowCents)}
+              note="Income, spending and rate only"
+              testid="simple-tile"
+            />
+            <Tile
+              title="Lender-style estimate"
+              accent
+              value={formatWholeDollars(lender.borrowCents)}
+              note="Used for the number above"
+              testid="lender-tile"
+            />
+            <Tile
+              title="Debt-to-income"
+              value={lender.dtiRatioText === null ? "\u2014" : `${lender.dtiRatioText}\u00d7`}
+              note={
+                lender.dtiRatioText === null
+                  ? "No shared gross income to compare against"
+                  : lender.dtiCapped
+                    ? `At the ${lender.dtiMultiple}\u00d7 cap`
+                    : `Under the ${lender.dtiMultiple}\u00d7 cap`
+              }
+              testid="dti-tile"
+            />
+          </div>
+        </div>
+      )}
 
       <div className="mt-4 rounded-xl border border-border bg-card p-4" data-testid="inputs-card">
         <h3 className="m-0 text-sm font-semibold">What we&#8217;re working with</h3>

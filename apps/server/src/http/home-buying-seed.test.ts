@@ -1,21 +1,30 @@
-// Verification test for story 15.1 on the default seed: POST /api/planning/home-buying answers
-// the borrowing hero from shared data only, on the seed's today (2026-07-15). Both partners get
-// byte-identical plans, A's private rows are absent from every figure, the route computes only
-// (no audit row, nothing stored), and the seeded "Joint credit card" is the one account carrying
-// a credit limit. The cents below are hand-computed from the seed:
+// Verification test for stories 15.1 + 15.3 on the default seed: POST /api/planning/home-buying
+// answers the lender-style hero from shared data only, on the seed's today (2026-07-15). Both
+// partners get byte-identical plans, A's private rows are absent from every figure, the route
+// computes only (no audit row, nothing stored), and the seeded "Joint credit card" is the one
+// account carrying a credit limit. The cents below are hand-computed from the seed:
 //   take-home  (385 000 + 320 000 net, fortnightly, both into "Joint everyday") × 26 ÷ 12
 //              = 18 330 000 ÷ 12 = 1 527 500 exactly;
 //   spending   categorised, shared-beneficiary expenses (the budget suggested-limit read) over
 //              the six closed months Jan–Jun 2026: 1 195 779 + 1 397 113 + 1 183 821 +
 //              1 133 123 + 1 274 374 + 1 196 773 = 7 380 983 ÷ 6 = 1 230 163.83… → 1 230 164
 //              half-even;
+//   HEM        fy_config FY2027 (the seed's FY) 5 800 000 ÷ 12 = 483 333.33… → 483 333 a month
+//              — below the measured spending, so the assessed living cost is yours;
+//   commitment 3.8 % × the "Joint credit card" limit 1 000 000 = 38 000 a month;
+//   headroom   1 527 500 − 1 230 164 − 38 000 − rent 0 = 259 336, tested at 6.5 + 3 = 9.5;
+//   gross      (520 000 + 430 000 gross, fortnightly) × 26 = 24 700 000 a year; the 6 × cap is
+//              148 200 000, far above the walk, so nothing clamps at defaults;
+//   hero       the 9.5 % walk's answer, oracle-pinned at 30 841 966 — its `monthsToPayoff`
+//              boundary is pinned in the domain and use-case tests; the simple walk
+//              stays 47 041 773 — the "Simple calculator" tile figure. The hero's own costs at
+//              the scenario rate 6.5 %: repayment 194 943 a month (walk), ×12 ÷ 26 = 89 973.69…
+//              → 89 974 a fortnight; left for actual life 1 527 500 − 194 943 = 1 332 557 a
+//              month, ×12 ÷ 26 = 615 026.30… → 615 026 a fortnight;
 //   deposit    the shared "House deposit" goal — allocated 0 − drawn 0 = 0 (the goal wins over
-//              the savings pool simply by existing);
+//              the savings pool simply by existing), so the place line is the bare borrow;
 //   rate       "Fortnightly home loan" is the first shared loan with terms; its series says
 //              6% from 2026-01-15 and 6.5% from today;
-//   headroom   1 527 500 − 1 230 164 − 0 = 297 336, the hero repayment; what is left for
-//              actual life is the usual spending itself, and both fortnights divide exactly:
-//              297 336 × 12 ÷ 26 = 137 232, 1 230 164 × 12 ÷ 26 = 567 768;
 //   pay day    the first shared anchor (A's, 2026-07-03 fortnightly, calendar — no household
 //              anchor is set) next falls on 2026-07-17.
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -153,7 +162,7 @@ describe("POST /api/planning/home-buying on the seeded world", () => {
     expect(rows).toEqual([{ name: "Joint credit card", credit_limit_cents: 1_000_000 }]);
   });
 
-  it("answers the hand-computed hero from the shared data", async () => {
+  it("answers the hand-computed lender-style hero from the shared data", async () => {
     const before = auditCount();
     const { status, body } = await ask({});
     expect(status).toBe(200);
@@ -176,22 +185,40 @@ describe("POST /api/planning/home-buying on the seeded world", () => {
       },
     });
     expect(body.hero).not.toBeNull();
-    // The hero repayment is the headroom; the fortnights are ×12÷26 (297 336 → 137 232 and
-    // 1 230 164 → 567 768, both exact).
-    expect(body.hero.repaymentMonthlyCents).toBe(297_336);
-    expect(body.hero.repaymentFortnightlyCents).toBe(137_232);
-    expect(body.hero.leftForActualLifeMonthlyCents).toBe(1_230_164);
-    expect(body.hero.leftForActualLifeFortnightlyCents).toBe(567_768);
-    // Borrow about $470,417.73: the walk's own answer at $2,973.36 a month for 30 years at
-    // 6.5% — no deposit is in the goal, so the "place up to" is the bare borrow.
-    expect(body.hero.borrowCents).toBe(47_041_773);
-    expect(body.hero.placeUpToCents).toBe(47_041_773);
+    // ————— the lender-style hero (story 15.3) —————
+    expect(body.lender).toMatchObject({
+      bufferPercentagePoints: "3",
+      rentIncludedPercent: "80",
+      cardRatePercentPerMonth: "3.8",
+      dtiMultiple: "6",
+      assessmentRatePercent: "9.5",
+      hemMonthlyCents: 483_333,
+      assessedLivingMonthlyCents: 1_230_164,
+      livingCostSource: "yours",
+      cardCommitmentMonthlyCents: 38_000,
+      headroomMonthlyCents: 259_336,
+      dtiCapCents: 148_200_000,
+      dtiCapped: false,
+      dtiRatioText: "1.2", // 30 841 966 ÷ 24 700 000 = 1.248… → half-even "1.2"
+      simpleBorrowCents: 47_041_773,
+    });
+    // The hero is the 9.5 % walk's oracle answer — its `monthsToPayoff` boundary is pinned in
+    // the domain and use-case tests; here it rides the byte-identical route answer.
+    expect(body.hero.borrowCents).toBe(30_841_966);
+    // Its own costs at the scenario rate: 194 943 a month (the walk's answer for 30 841 966 at
+    // 6.5 %), 89 974 a fortnight; left for actual life 1 332 557 a month, 615 026 a fortnight.
+    expect(body.hero.repaymentMonthlyCents).toBe(194_943);
+    expect(body.hero.repaymentFortnightlyCents).toBe(89_974);
+    expect(body.hero.leftForActualLifeMonthlyCents).toBe(1_332_557);
+    expect(body.hero.leftForActualLifeFortnightlyCents).toBe(615_026);
+    // No deposit sits in the goal, so the "place up to" is the bare borrow.
+    expect(body.hero.placeUpToCents).toBe(30_841_966);
     // The calculator defaults to the hero's own figures.
     expect(body.calculator).toEqual({
       amountCents: body.hero.borrowCents,
       annualRatePercent: "6.5",
-      repaymentMonthlyCents: 297_336,
-      repaymentFortnightlyCents: 137_232,
+      repaymentMonthlyCents: 194_943,
+      repaymentFortnightlyCents: 89_974,
     });
     // First shared pay anchor: 2026-07-03 fortnightly (calendar) → next pay 2026-07-17.
     expect(body.nextPayDate).toBe("2026-07-17");
@@ -225,11 +252,81 @@ describe("POST /api/planning/home-buying on the seeded world", () => {
       rate: "typed",
     });
     expect(body.calculator.amountCents).toBe(0);
+    // The lender view still works its subtraction: 650 000 − 1 230 164 − 38 000 = −618 164.
+    expect(body.lender.headroomMonthlyCents).toBe(-618_164);
+    expect(body.lender.borrowCents).toBe(0);
+  });
+
+  it("moves the hero with every assumption chip", async () => {
+    const before = auditCount();
+    const base = await ask({});
+    expect(base.body.hero.borrowCents).toBe(30_841_966);
+
+    // Buffer → 0: tested at the scenario rate 6.5 % — the same headroom 259 336 walks out
+    // 41 029 760 (oracle), still far under the 148 200 000 cap.
+    const noBuffer = await ask({ bufferPercentagePoints: "0" });
+    expect(noBuffer.body.lender.assessmentRatePercent).toBe("6.5");
+    expect(noBuffer.body.lender.serviceableBorrowCents).toBe(41_029_760);
+    expect(noBuffer.body.lender.dtiCapped).toBe(false);
+    expect(noBuffer.body.hero.borrowCents).toBe(41_029_760);
+
+    // Living-costs override $14,000.00: headroom 1 527 500 − 1 400 000 − 38 000 = 89 500,
+    // and the walk answers 10 643 940 (oracle) with the override as the assessed living cost.
+    const living = await ask({ livingExpensesMonthlyCents: 1_400_000 });
+    expect(living.body.lender.livingCostSource).toBe("override");
+    expect(living.body.lender.assessedLivingMonthlyCents).toBe(1_400_000);
+    expect(living.body.lender.headroomMonthlyCents).toBe(89_500);
+    expect(living.body.hero.borrowCents).toBe(10_643_940);
+
+    // Card rate → 0 %: the 38 000 commitment drops out, headroom is back to 297 336 tested at
+    // 9.5 % — 35 361 187 (oracle), above the default hero and below the simple tile.
+    const card = await ask({ cardRatePercentPerMonth: "0" });
+    expect(card.body.lender.cardCommitmentMonthlyCents).toBe(0);
+    expect(card.body.lender.headroomMonthlyCents).toBe(297_336);
+    expect(card.body.hero.borrowCents).toBe(35_361_187);
+
+    // DTI → 1×, under the defaults' 1.25 ratio: the hero is the cap exactly — 24 700 000 —
+    // and the ratio reads 1.0. Raised to 2× the cap (49 400 000) clears the walk again, so the
+    // hero comes off the cap and back onto it.
+    const dti = await ask({ dtiMultiple: "1" });
+    expect(dti.body.lender.dtiCapCents).toBe(24_700_000);
+    expect(dti.body.lender.dtiCapped).toBe(true);
+    expect(dti.body.hero.borrowCents).toBe(24_700_000);
+    expect(dti.body.lender.dtiRatioText).toBe("1.0");
+    const dtiRaised = await ask({ dtiMultiple: "2" });
+    expect(dtiRaised.body.lender.dtiCapCents).toBe(49_400_000);
+    expect(dtiRaised.body.lender.dtiCapped).toBe(false);
+    expect(dtiRaised.body.hero.borrowCents).toBe(30_841_966);
+
+    // Rent → 50 %: no shared rental income exists this entry, so only the chip's own echo
+    // moves; every figure rides unchanged (entry 6 wires the figure the rent chip will move).
+    const rent = await ask({ rentIncludedPercent: "50" });
+    expect(rent.body.lender.rentIncludedPercent).toBe("50");
+    const stripRent = (plan: { lender: Record<string, unknown> }) => {
+      const { rentIncludedPercent, ...lender } = plan.lender;
+      return { ...plan, lender };
+    };
+    expect(stripRent(rent.body)).toEqual(stripRent(base.body));
+
+    // Every chip rode the same compute-only path (HB-11): still no audit rows.
+    expect(auditCount()).toBe(before);
   });
 
   it("refuses a malformed body with 400", async () => {
-    const { status } = await ask({ annualRatePercent: "six" });
-    expect(status).toBe(400);
+    for (const bad of [
+      { annualRatePercent: "six" },
+      { bufferPercentagePoints: "-1" },
+      { bufferPercentagePoints: "11" },
+      { livingExpensesMonthlyCents: 12.5 },
+      { livingExpensesMonthlyCents: 10_000_001 },
+      { rentIncludedPercent: "101" },
+      { cardRatePercentPerMonth: "10.5" },
+      { dtiMultiple: "0" },
+      { dtiMultiple: "16" },
+    ]) {
+      const { status } = await ask(bad);
+      expect(status).toBe(400);
+    }
   });
 
   it("asks anonymous callers to sign in", async () => {

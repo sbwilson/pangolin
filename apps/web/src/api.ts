@@ -2247,8 +2247,8 @@ export async function upsertForecastAssumptions(
   return await sendJson<ForecastAssumptions>("PUT", "/api/planning/forecast-assumptions", patch);
 }
 
-// — Story 15.1: the home buying planner. The types mirror `planning/home-buying.ts` field for
-// field; the client never recomputes a figure — fortnights included (HB-12).
+// — Stories 15.1 + 15.3: the home buying planner. The types mirror `planning/home-buying.ts`
+// field for field; the client never recomputes a figure — fortnights included (HB-12).
 
 /** Where an input's number came from: pulled off the shared data, or typed over it. */
 export type HomeBuyingSource = "fromPangolin" | "typed";
@@ -2285,6 +2285,43 @@ export interface HomeBuyingHero {
   readonly placeUpToCents: number;
 }
 
+/** Which figure the assessed living cost ended up being — the living chip's wording (15.3). */
+export type HomeBuyingLivingCostSource = "yours" | "hem" | "override";
+
+/**
+ * The lender view (story 15.3): every effective assumption-chip value — defaults included —
+ * beside the workings behind them. The server answers it; the client never recomputes (HB-12).
+ */
+export interface HomeBuyingLenderView {
+  readonly bufferPercentagePoints: string;
+  readonly rentIncludedPercent: string;
+  readonly cardRatePercentPerMonth: string;
+  readonly dtiMultiple: string;
+  /** Scenario rate plus buffer, one decimal string ("6.5" + "3" → "9.5"). */
+  readonly assessmentRatePercent: string;
+  /** HEM annual ÷ 12; null while the current FY's `hem` row is unset. */
+  readonly hemMonthlyCents: number | null;
+  readonly assessedLivingMonthlyCents: number;
+  readonly livingCostSource: HomeBuyingLivingCostSource;
+  /** Card rate % × the shared card limits, monthly cents. */
+  readonly cardCommitmentMonthlyCents: number;
+  /** Take-home − assessed living − commitment − the rent slice; ≤ 0 borrows nothing. */
+  readonly headroomMonthlyCents: number;
+  /** The walk at the assessment rate, before the DTI cap. */
+  readonly serviceableBorrowCents: number;
+  /** Multiple × annual gross; null when no gross income annualises (then nothing caps). */
+  readonly dtiCapCents: number | null;
+  readonly dtiCapped: boolean;
+  /** The hero figure: min(serviceable, cap). */
+  readonly borrowCents: number;
+  /** Final borrow ÷ annual gross, 1 dp ("5.8"); null beside a null cap. */
+  readonly dtiRatioText: string | null;
+  /** Σ shared open card limits — the card chip's "$10,000 → $380" left side. */
+  readonly sharedCardLimitsCents: number;
+  /** The simple calculator's own borrow — the "Simple calculator" tile; the hero is the lender one. */
+  readonly simpleBorrowCents: number;
+}
+
 /** The repayment calculator's answer for one amount at one rate. */
 export interface HomeBuyingCalculator {
   readonly amountCents: number;
@@ -2299,6 +2336,8 @@ export interface HomeBuyingPlan {
   readonly status: "empty" | "noHeadroom" | "ok";
   readonly inputs: HomeBuyingInputsView;
   readonly hero: HomeBuyingHero | null;
+  /** The lender assumptions and workings; `null` only in the empty planner. */
+  readonly lender: HomeBuyingLenderView | null;
   readonly calculator: HomeBuyingCalculator;
   readonly nextPayDate: string | null;
 }
@@ -2312,6 +2351,12 @@ export type HomeBuyingOverrides = Partial<{
   readonly termYears: number;
   readonly annualRatePercent: string;
   readonly calculatorAmountCents: number;
+  // The lender-style assumption chips (story 15.3): absent means the server's default.
+  readonly bufferPercentagePoints: string;
+  readonly livingExpensesMonthlyCents: number;
+  readonly rentIncludedPercent: string;
+  readonly cardRatePercentPerMonth: string;
+  readonly dtiMultiple: string;
 }>;
 
 /** Asks for one plan (story 15.1); compute-only, refusals throw `ApiError`, nothing is stored. */

@@ -673,9 +673,10 @@ export function createApi(deps: ApiDeps) {
       return c.json(forecastNetWorth(ctx(c), input), 200);
     })
     .post("/api/planning/home-buying", async (c) => {
-      // Story 15.1: the borrowing hero on shared data (AD-28). Compute-only, like
-      // `/api/accounts/:id/loan-what-if`: no `writable()`, no audit row, nothing persisted —
-      // the body carries optional typed overrides, and both partners get byte-identical plans.
+      // Stories 15.1 + 15.3: the lender-style borrowing hero on shared data (AD-28).
+      // Compute-only, like `/api/accounts/:id/loan-what-if`: no `writable()`, no audit row,
+      // nothing persisted — the body carries optional typed overrides and the assumption-chip
+      // overrides, and both partners get byte-identical plans.
       return c.json(homeBuying(ctx(c), await objectBody(c)), 200);
     })
     .get("/api/identity/preferences", (c) => {

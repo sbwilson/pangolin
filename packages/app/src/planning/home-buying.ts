@@ -1,16 +1,20 @@
-// `planning.homeBuying` (story 15.1, home-buying.md): the simple borrowing hero, built only from
-// data both partners see. Every read goes through the shared scope (AD-28) — live non-private
-// accounts, the both-partners intersection — so the two people get byte-identical figures
-// whatever private data either holds. Compute-only (HB-11): nothing here persists or audits.
-// All money is integer cents and every rate a decimal string (AD-13); the maths itself is the
-// pure `domain/planner/borrowing-power` walk, and the web never sums a thing (HB-12).
+// `planning.homeBuying` (story 15.1 + 15.3, home-buying.md): the lender-style borrowing hero,
+// built only from data both partners see. Every read goes through the shared scope (AD-28) —
+// live non-private accounts, the both-partners intersection — so the two people get
+// byte-identical figures whatever private data either holds. Compute-only (HB-11): nothing here
+// persists or audits. All money is integer cents and every rate a decimal string (AD-13); the
+// maths is the pure `domain/planner` rules, and the web never sums a thing (HB-12).
 import {
   borrowingPower,
   fortnightlyToMonthlyCents,
   monthlyToFortnightlyCents,
   repaymentFor,
+  type ServiceabilityResult,
+  serviceability,
 } from "@pangolin/domain";
 import { Decimal } from "@pangolin/shared";
+import { parseFyConfigValue } from "@pangolin/shared/fy-config";
+import { fyOf } from "@pangolin/shared/period";
 import { Temporal } from "@pangolin/shared/temporal";
 import { z } from "zod";
 import type { UseCaseContext } from "../context.ts";
@@ -26,6 +30,15 @@ export const DEFAULT_TERM_YEARS = 30;
 
 /** Where an input's number came from: pulled off the shared data, or typed over it. */
 export type HomeBuyingSource = "fromPangolin" | "typed";
+
+/** A decimal string clamped to `[min, max]` — the lender-override idiom (story 15.3). */
+function boundedPercent(min: string, max: string) {
+  return ratePercentInput.refine(
+    (value) =>
+      !new Decimal(value).minus(min).isNegative() && !new Decimal(max).minus(value).isNegative(),
+    { message: `Expected a decimal string between ${min} and ${max}` },
+  );
+}
 
 export const homeBuyingInput = z
   .object({
@@ -43,6 +56,19 @@ export const homeBuyingInput = z
     annualRatePercent: ratePercentInput.optional(),
     /** The repayment calculator's loan amount in cents; omitted means the hero's borrow. */
     calculatorAmountCents: z.int().nonnegative().optional(),
+    // The lender-style assumption chips (story 15.3): all optional, absent = the domain's
+    // default (buffer "3", rent "80", card rate "3.8", DTI "6", living = the computed
+    // higher-of). Bounds are the plan's; anything else answers 400 before a cent is computed.
+    /** Assessment buffer in percentage points, 0–10. */
+    bufferPercentagePoints: boundedPercent("0", "10").optional(),
+    /** A $/month override of the assessed living cost: 0–10,000,000 cents. */
+    livingExpensesMonthlyCents: z.int().min(0).max(10_000_000).optional(),
+    /** Share of shared rental income a lender counts, 0–100 % (no shared rent exists yet). */
+    rentIncludedPercent: boundedPercent("0", "100").optional(),
+    /** Monthly percent charged on the shared card limits, 0–10. */
+    cardRatePercentPerMonth: boundedPercent("0", "10").optional(),
+    /** Debt-to-income ceiling, 1–15 ×. */
+    dtiMultiple: boundedPercent("1", "15").optional(),
   })
   .strict();
 export type HomeBuyingInput = z.input<typeof homeBuyingInput>;
@@ -72,16 +98,29 @@ export interface HomeBuyingInputsView {
 }
 
 export interface HomeBuyingHero {
-  /** The largest principal the headroom repays within the term; whole cents. */
+  /** The hero's borrow: the lender-style figure — min(serviceable, DTI cap); whole cents. */
   readonly borrowCents: number;
+  /** What the hero's own borrow costs a month at the *scenario* rate. */
   readonly repaymentMonthlyCents: number;
   readonly repaymentFortnightlyCents: number;
   /** Take-home − repayments − home costs, before usual spending: the hero sentence (HB-5). */
   readonly leftForActualLifeFortnightlyCents: number;
   /** The same figure monthly, for the tile. */
   readonly leftForActualLifeMonthlyCents: number;
-  /** The "place up to about $X": borrow plus deposit. */
+  /** The "place up to about $X": hero borrow plus deposit. */
   readonly placeUpToCents: number;
+}
+
+/**
+ * The lender view (story 15.3): every effective chip value the page shows — defaults included —
+ * beside the workings behind them. `serviceability` answers the assumptions and the walk; the
+ * tile's third figure beside them is the simple calculator's own borrow.
+ */
+export interface HomeBuyingLenderView extends ServiceabilityResult {
+  /** Σ `creditLimitCents` over the shared open cards — the chip's "$10,000 → $380" left side. */
+  readonly sharedCardLimitsCents: number;
+  /** The simple calculator's borrow — the "Simple calculator" tile; the hero is the lender one. */
+  readonly simpleBorrowCents: number;
 }
 
 export interface HomeBuyingCalculator {
@@ -96,11 +135,14 @@ export interface HomeBuyingPlan {
   readonly asOf: string;
   /**
    * `empty`: no shared take-home and none typed — blank inputs prompting to type.
-   * `noHeadroom`: spending and home costs reach take-home — borrow $0, a warning, not a hero.
+   * `noHeadroom`: take-home covers neither the assessed living costs and commitments — the
+   * lender-style hero borrows $0, a warning, not a hero.
    */
   readonly status: "empty" | "noHeadroom" | "ok";
   readonly inputs: HomeBuyingInputsView;
   readonly hero: HomeBuyingHero | null;
+  /** The lender assumptions and workings; `null` only in the empty planner. */
+  readonly lender: HomeBuyingLenderView | null;
   readonly calculator: HomeBuyingCalculator;
   /** The household pay calendar's next pay date (`YYYY-MM-DD`); null with no shared anchor. */
   readonly nextPayDate: string | null;
@@ -124,15 +166,35 @@ function monthlyTakeHomeCents(
   return annualIncomeCents.dividedBy(12).toDecimalPlaces(0, Decimal.ROUND_HALF_EVEN).toNumber();
 }
 
+/** The DTI base (story 15.3): each usable anchor's *gross* annualised — fortnightly ×26,
+ * monthly ×12, the idiom above — summed in whole cents, no division to round. */
+function annualGrossIncomeCents(
+  anchors: readonly {
+    readonly cadence: "fortnightly" | "monthly";
+    readonly expectedGrossCents: number | null;
+  }[],
+): number {
+  let annualIncomeCents = new Decimal(0);
+  for (const anchor of anchors) {
+    if (anchor.expectedGrossCents === null) continue;
+    annualIncomeCents = annualIncomeCents.plus(
+      new Decimal(anchor.expectedGrossCents).times(anchor.cadence === "fortnightly" ? 26 : 12),
+    );
+  }
+  return annualIncomeCents.toNumber();
+}
+
 /**
  * `planning.homeBuying`: the borrowing hero on shared data. Take-home is the usable pay anchors
  * annualised to the month; usual spending is categorised shared-visible expense over the last
  * 6 closed calendar months ÷ 6; the deposit is the shared deposit goal, else the shared savings
  * pool; the default rate is the first shared home loan with terms and a rate series, current as
- * of today. Each typed input beats its default and relabels itself "typed". Simple borrowing
- * (no lender rules — later entries): headroom = take-home − spending − home costs, and the answer
- * is the largest principal `mortgageSchedule` repays within the term at repayment = headroom; no
- * headroom borrows nothing.
+ * of today. Each typed input beats its default and relabels itself "typed". The hero is the
+ * lender-style estimate (story 15.3, HB-1): assessed living is the higher of usual spending and
+ * this FY's HEM monthly, commitments are a percent a month of the shared card limits, the
+ * headroom is tested at the scenario rate plus a buffer, and the answer is capped at a multiple
+ * of annual gross income — all overridable by the assumption chips. The simple borrowing answer
+ * survives beside it for the "Simple calculator" tile. Compute-only; nothing persists.
  */
 export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): HomeBuyingPlan {
   const parsed = parseInput(homeBuyingInput, input);
@@ -190,6 +252,18 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
       sharedRate = current;
       break;
     }
+    // The lender reads (story 15.3): the open shared credit-card limits a lender would count,
+    // and the current FY's hand-entered HEM benchmark (annual cents, null while unset). A
+    // private card's limit is not in the shared rows, so it never counts.
+    let sharedCardLimitsCents = 0;
+    for (const a of accounts) {
+      if (a.type !== "credit_card" || a.closedOn !== null || a.creditLimitCents === null) continue;
+      sharedCardLimitsCents += a.creditLimitCents;
+    }
+    const fyYear = Number(fyOf(today).label.slice(2));
+    const hemRow = repos.fyConfig.get(fyYear, "hem");
+    const hemValue = hemRow === undefined ? undefined : parseFyConfigValue("hem", hemRow.valueJson);
+    const hemAnnualCents = typeof hemValue === "number" ? hemValue : null;
     return {
       anchors,
       householdAnchor,
@@ -199,6 +273,8 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
       poolCents,
       sharedSpendCents,
       sharedRate,
+      sharedCardLimitsCents,
+      hemAnnualCents,
     };
   });
 
@@ -279,30 +355,64 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
     if (upcoming !== undefined) nextPayDate = upcoming.expectedPayDate.toString();
   }
 
-  // The hero: simple headroom, the walk's answer, and left-for-actual-life before spending.
+  // The hero (story 15.3, HB-1): the lender-style figure always headlines. The simple walk
+  // survives beside it for the "Simple calculator" tile. The assessment rate only ever tests the
+  // headroom; repayments, the place line and left-for-actual-life ride the FINAL borrow at the
+  // scenario rate through the same machinery as before. Status keys off the final borrow.
   let status: HomeBuyingPlan["status"] = "ok";
   let hero: HomeBuyingHero | null = null;
   let heroBorrowCents = 0;
+  let simpleBorrowCents = 0;
+  let lender: HomeBuyingLenderView | null = null;
   if (takeHomeMonthlyCents === null) {
     status = "empty";
   } else {
-    const headroomMonthlyCents =
-      takeHomeMonthlyCents - (usualSpendingMonthlyCents ?? 0) - homeCostsMonthlyCents;
-    if (headroomMonthlyCents <= 0) {
-      status = "noHeadroom";
-    } else {
-      heroBorrowCents = borrowingPower({
-        headroomMonthlyCents,
+    simpleBorrowCents = borrowingPower({
+      headroomMonthlyCents:
+        takeHomeMonthlyCents - (usualSpendingMonthlyCents ?? 0) - homeCostsMonthlyCents,
+      annualRatePercent,
+      termMonths,
+      startDate: today,
+    }).borrowCents;
+    lender = {
+      ...serviceability({
+        takeHomeMonthlyCents,
+        usualSpendingMonthlyCents: usualSpendingMonthlyCents ?? 0,
+        hemAnnualCents: reads.hemAnnualCents,
+        sharedCardLimitsCents: reads.sharedCardLimitsCents,
+        // No shared rental income exists yet — entry 6 wires it, and the rent chip rides at 0.
+        sharedRentMonthlyCents: 0,
+        // The DTI base is the anchors' gross, never the typed take-home: typing an income
+        // changes what the household spends from, not what the ATO figures say it earns.
+        annualGrossIncomeCents: annualGrossIncomeCents(reads.anchors),
         annualRatePercent,
         termMonths,
         startDate: today,
-      }).borrowCents;
+        bufferPercentagePoints: parsed.bufferPercentagePoints,
+        livingExpensesMonthlyCents: parsed.livingExpensesMonthlyCents,
+        rentIncludedPercent: parsed.rentIncludedPercent,
+        cardRatePercentPerMonth: parsed.cardRatePercentPerMonth,
+        dtiMultiple: parsed.dtiMultiple,
+      }),
+      sharedCardLimitsCents: reads.sharedCardLimitsCents,
+      simpleBorrowCents,
+    };
+    heroBorrowCents = lender.borrowCents;
+    if (heroBorrowCents <= 0) {
+      status = "noHeadroom";
+    } else {
+      const repaymentMonthlyCents = repaymentFor({
+        amountCents: heroBorrowCents,
+        annualRatePercent,
+        termMonths,
+        startDate: today,
+      }).repaymentMonthlyCents;
       const leftForActualLifeMonthlyCents =
-        takeHomeMonthlyCents - headroomMonthlyCents - homeCostsMonthlyCents;
+        takeHomeMonthlyCents - repaymentMonthlyCents - homeCostsMonthlyCents;
       hero = {
         borrowCents: heroBorrowCents,
-        repaymentMonthlyCents: headroomMonthlyCents,
-        repaymentFortnightlyCents: monthlyToFortnightlyCents(headroomMonthlyCents),
+        repaymentMonthlyCents,
+        repaymentFortnightlyCents: monthlyToFortnightlyCents(repaymentMonthlyCents),
         leftForActualLifeFortnightlyCents: monthlyToFortnightlyCents(leftForActualLifeMonthlyCents),
         leftForActualLifeMonthlyCents,
         placeUpToCents: heroBorrowCents + (depositCents ?? 0),
@@ -340,6 +450,7 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
       depositSource,
     },
     hero,
+    lender,
     calculator: {
       amountCents: calculatorAmountCents,
       annualRatePercent,

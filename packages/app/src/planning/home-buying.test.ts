@@ -1,6 +1,7 @@
-// `planning.homeBuying` (story 15.1): the borrowing hero on shared data. Fixtures are hand
-// computed in the comments; every derived cent is pinned. Partner parity — A and B get the same
-// plan, and A's private rows move nothing — is asserted on the whole response, not on parts.
+// `planning.homeBuying` (stories 15.1 + 15.3): the lender-style borrowing hero on shared data.
+// Fixtures are hand computed in the comments; every derived cent is pinned. Partner parity — A
+// and B get the same plan, and A's private rows move nothing — is asserted on the whole
+// response, not on parts.
 import { mortgageSchedule } from "@pangolin/domain";
 import type { Id } from "@pangolin/shared";
 import { Temporal } from "@pangolin/shared/temporal";
@@ -322,25 +323,32 @@ describe("homeBuying", () => {
       deposit: "fromPangolin",
       rate: "fromPangolin",
     });
-    // Headroom 1 527 500 − 500 000 − 0 = 1 027 500; the fortnight is ×12÷26 = 474 230.77 → 474 231.
-    expect(plan.hero).not.toBeNull();
-    const hero = plan.hero!;
-    expect(hero.repaymentMonthlyCents).toBe(1_027_500);
-    expect(hero.repaymentFortnightlyCents).toBe(474_231);
-    // Left for actual life, before usual spending: 1 527 500 − 1 027 500 = 500 000 a month,
-    // ×12÷26 = 230 769.23 → 230 769 a fortnight.
-    expect(hero.leftForActualLifeMonthlyCents).toBe(500_000);
-    expect(hero.leftForActualLifeFortnightlyCents).toBe(230_769);
-    expect(hero.placeUpToCents).toBe(hero.borrowCents + 500_000);
-    // The walk itself is the oracle: the pinned borrow clears 360 months, one cent more does not.
-    expect(hero.borrowCents).toBeGreaterThan(150_000_000);
-    const clears = (principalCents: number): boolean => {
+    // The lender view (story 15.3): no shared card and no HEM here, so the assessed living cost
+    // is the measured spending alone and the commitment is 0. Headroom 1 527 500 − 500 000 − 0
+    // = 1 027 500 tested at 6.5 + 3 = 9.5; gross (435 000 + 370 000) × 26 = 20 930 000 a year.
+    expect(plan.lender).not.toBeNull();
+    const lender = plan.lender!;
+    expect(lender.bufferPercentagePoints).toBe("3");
+    expect(lender.rentIncludedPercent).toBe("80");
+    expect(lender.cardRatePercentPerMonth).toBe("3.8");
+    expect(lender.dtiMultiple).toBe("6");
+    expect(lender.assessmentRatePercent).toBe("9.5");
+    expect(lender.hemMonthlyCents).toBeNull();
+    expect(lender.assessedLivingMonthlyCents).toBe(500_000);
+    expect(lender.livingCostSource).toBe("yours");
+    expect(lender.cardCommitmentMonthlyCents).toBe(0);
+    expect(lender.headroomMonthlyCents).toBe(1_027_500);
+    expect(lender.dtiCapCents).toBe(125_580_000); // 6 × 20 930 000
+    expect(lender.dtiCapped).toBe(false);
+    // The serviceable walk is the oracle: it clears 360 months at 9.5 % on the headroom and a
+    // cent more principal does not.
+    const clears = (principalCents: number, rate: string, repaymentCents: number): boolean => {
       try {
         return (
           mortgageSchedule({
             principalCents,
-            annualRatePercent: "6.5",
-            monthlyRepaymentCents: 1_027_500,
+            annualRatePercent: rate,
+            monthlyRepaymentCents: repaymentCents,
             startDate: Temporal.PlainDate.from("2026-07-15"),
           }).monthsToPayoff <= 360
         );
@@ -349,8 +357,28 @@ describe("homeBuying", () => {
         throw error;
       }
     };
-    expect(clears(hero.borrowCents)).toBe(true);
-    expect(clears(hero.borrowCents + 1)).toBe(false);
+    expect(lender.serviceableBorrowCents).toBe(122_197_163);
+    expect(clears(lender.serviceableBorrowCents, "9.5", 1_027_500)).toBe(true);
+    expect(clears(lender.serviceableBorrowCents + 1, "9.5", 1_027_500)).toBe(false);
+    expect(lender.borrowCents).toBe(122_197_163);
+    expect(lender.dtiRatioText).toBe("5.8"); // 122 197 163 ÷ 20 930 000 = 5.84… → "5.8"
+
+    expect(plan.hero).not.toBeNull();
+    const hero = plan.hero!;
+    expect(hero.borrowCents).toBe(lender.borrowCents);
+    // The hero's own borrow costs 772 370 a month at the scenario rate 6.5 (the walk's answer,
+    // oracle-pinned), ×12÷26 = 356 478 a fortnight; left for actual life 1 527 500 − 772 370
+    // = 755 130 a month, 348 522 a fortnight.
+    expect(hero.repaymentMonthlyCents).toBe(772_370);
+    expect(hero.repaymentFortnightlyCents).toBe(356_478);
+    expect(hero.leftForActualLifeMonthlyCents).toBe(755_130);
+    expect(hero.leftForActualLifeFortnightlyCents).toBe(348_522);
+    expect(hero.placeUpToCents).toBe(hero.borrowCents + 500_000);
+    // The simple calculator keeps its own answer beside the hero: headroom 1 027 500 at the
+    // scenario rate, the old walk, above 150 000 000 and held by the same identity.
+    expect(lender.simpleBorrowCents).toBeGreaterThan(150_000_000);
+    expect(clears(lender.simpleBorrowCents, "6.5", 1_027_500)).toBe(true);
+    expect(clears(lender.simpleBorrowCents + 1, "6.5", 1_027_500)).toBe(false);
     // The household pay calendar: a 2026-07-01 fortnightly anchor makes today a pay day.
     expect(plan.nextPayDate).toBe("2026-07-15");
   });
@@ -361,14 +389,17 @@ describe("homeBuying", () => {
     const asB = JSON.stringify(homeBuying(asPartner(ctx), {}));
     expect(asB).toBe(asA);
 
-    // A goes private: an account with an anchor, a personal deposit goal, and a private pool.
+    // A goes private: an account with an anchor, a personal deposit goal, a private pool, and a
+    // private card with a fat limit — none of it may reach the commitment sum.
     uow.state.accounts.push(
       account("secret", "transaction", true),
       account("pots", "savings", true, true),
+      { ...account("secretCard", "credit_card", true), creditLimitCents: 7_000_000 },
     );
     uow.state.accountOwners.push(
       owner("secret", "person-a", 10_000),
       owner("pots", "person-a", 10_000),
+      owner("secretCard", "person-a", 10_000),
     );
     uow.state.payAnchors.push(payAnchor(A, "secret", 9_999_900));
     uow.state.goals.push({
@@ -416,10 +447,15 @@ describe("homeBuying", () => {
       deposit: "typed",
       rate: "typed",
     });
-    // Headroom 1 408 333 − 90 000 − 12 000 = 1 306 333; what is left for actual life, before
-    // spending, is 1 408 333 − 1 306 333 − 12 000 = 90 000 a month.
-    expect(plan.hero!.repaymentMonthlyCents).toBe(1_306_333);
-    expect(plan.hero!.leftForActualLifeMonthlyCents).toBe(90_000);
+    // The lender rides the typed inputs: assessment 5.5 + 3 = 8.5; headroom 1 408 333 − 90 000
+    // = 1 318 333 walks to 163 721 890 over 300 months (oracle), and the DTI cap 6 × 20 930 000
+    // = 125 580 000 trims it. The hero's own borrow then costs 771 172 a month at 5.5 %, so
+    // what is left for actual life is 1 408 333 − 771 172 − 12 000 = 625 161 a month.
+    expect(plan.lender!.assessmentRatePercent).toBe("8.5");
+    expect(plan.lender!.headroomMonthlyCents).toBe(1_318_333);
+    expect(plan.lender!.dtiCapped).toBe(true);
+    expect(plan.hero!.repaymentMonthlyCents).toBe(771_172);
+    expect(plan.hero!.leftForActualLifeMonthlyCents).toBe(625_161);
   });
 
   it("falls back to the constant rate when no shared loan names one", () => {
@@ -442,6 +478,12 @@ describe("homeBuying", () => {
     expect(plan.inputs.depositCents).toBe(500_000);
     expect(plan.calculator.amountCents).toBe(0);
     expect(plan.calculator.repaymentMonthlyCents).toBe(0);
+    // The lender view still answers with its workings: the assessed living cost beats the
+    // take-home (433 333 − 500 000 = −66 667 a month), so the hero borrows $0, not an error.
+    expect(plan.lender).not.toBeNull();
+    expect(plan.lender!.headroomMonthlyCents).toBe(-66_667);
+    expect(plan.lender!.serviceableBorrowCents).toBe(0);
+    expect(plan.lender!.borrowCents).toBe(0);
   });
 
   it("names no current rate when every rate row is future-dated", () => {
@@ -513,6 +555,8 @@ describe("homeBuying", () => {
       rate: "fromPangolin",
     });
     expect(plan.hero).toBeNull();
+    // Nothing to assess without an income: no lender view either, just the blank planner.
+    expect(plan.lender).toBeNull();
     expect(plan.nextPayDate).toBeNull();
     // Typing the income starts the planner working.
     const typed = homeBuying(ctx, { takeHomeFortnightlyCents: 650_000 });
@@ -538,6 +582,107 @@ describe("homeBuying", () => {
     expect(calc.calculator.repaymentFortnightlyCents).toBe(46_154);
   });
 
+  // ————— Lender-style serviceability with assumption chips (story 15.3) —————
+
+  const creditCard = (id: string, limitCents: number): AccountRow => ({
+    ...account(id, "credit_card", false),
+    creditLimitCents: limitCents,
+  });
+
+  it("assesses living costs against the HEM — whichever is higher, yours alone when unset", () => {
+    const { ctx, uow } = seeded();
+    // Clock 2026-07-15 sits in FY2027. HEM 15 000 000 ÷ 12 = 1 250 000 a month beats the
+    // measured 500 000; headroom 1 527 500 − 1 250 000 = 277 500 walks (oracle) to 33 002 153.
+    uow.state.fyConfig.push({
+      fy: 2027,
+      key: "hem",
+      valueJson: "15000000",
+      createdAt: T,
+      updatedAt: T,
+    });
+    const plan = homeBuying(ctx, {});
+    expect(plan.lender!.hemMonthlyCents).toBe(1_250_000);
+    expect(plan.lender!.assessedLivingMonthlyCents).toBe(1_250_000);
+    expect(plan.lender!.livingCostSource).toBe("hem");
+    expect(plan.lender!.headroomMonthlyCents).toBe(277_500);
+    expect(plan.lender!.borrowCents).toBe(33_002_153);
+    expect(plan.hero!.borrowCents).toBe(33_002_153);
+    // Another FY's HEM is nobody's business this year: unset for FY2027 means actual-only,
+    // the chip's yours-only wording, and the hero carries on — never a refusal.
+    uow.state.fyConfig.length = 0;
+    uow.state.fyConfig.push({
+      fy: 2026,
+      key: "hem",
+      valueJson: "15000000",
+      createdAt: T,
+      updatedAt: T,
+    });
+    const prior = homeBuying(ctx, {});
+    expect(prior.lender!.hemMonthlyCents).toBeNull();
+    expect(prior.lender!.assessedLivingMonthlyCents).toBe(500_000);
+    expect(prior.lender!.livingCostSource).toBe("yours");
+    expect(prior.status).toBe("ok");
+  });
+
+  it("charges 3.8 % a month of the shared card limits and nothing else", () => {
+    const { ctx, uow } = seeded();
+    // A 10 000.00 shared limit and a closed card: 1 000 000 × 3.8 ÷ 100 = 38 000 a month;
+    // the closed card's 9 000 000 and A's private limit (parity test) never join the sum.
+    uow.state.accounts.push(creditCard("sharedCard", 1_000_000), {
+      ...creditCard("closedCard", 9_000_000),
+      closedOn: "2026-06-01",
+    });
+    uow.state.accountOwners.push(
+      owner("sharedCard", "person-a", 5000),
+      owner("sharedCard", "person-b", 5000),
+      owner("closedCard", "person-a", 5000),
+      owner("closedCard", "person-b", 5000),
+    );
+    const plan = homeBuying(ctx, {});
+    expect(plan.lender!.cardCommitmentMonthlyCents).toBe(38_000);
+    expect(plan.lender!.headroomMonthlyCents).toBe(989_500);
+    expect(plan.lender!.borrowCents).toBe(117_677_953);
+    // The card-rate chip to 0 lifts the commitment away and the hero back to 122 197 163.
+    expect(homeBuying(ctx, { cardRatePercentPerMonth: "0" }).lender!.borrowCents).toBe(122_197_163);
+  });
+
+  it("moves the hero with every chip and rides the rent chip at zero", () => {
+    const { ctx } = seeded();
+    const base = homeBuying(ctx, {});
+    expect(base.lender!.borrowCents).toBe(122_197_163);
+    // Buffer → 0: tested at the scenario rate; the walk reaches 162 561 619 and the DTI cap
+    // 6 × 20 930 000 = 125 580 000 catches it — the hero rises exactly to the cap.
+    const noBuffer = homeBuying(ctx, { bufferPercentagePoints: "0" });
+    expect(noBuffer.lender!.assessmentRatePercent).toBe("6.5");
+    expect(noBuffer.lender!.serviceableBorrowCents).toBe(162_561_619);
+    expect(noBuffer.lender!.dtiCapped).toBe(true);
+    expect(noBuffer.hero!.borrowCents).toBe(125_580_000);
+    // A living-cost override beats both sides: 1 527 500 − 400 000 = 1 127 500 headroom, past
+    // the walk's 134 M-ish reach — again the cap, exactly.
+    const living = homeBuying(ctx, { livingExpensesMonthlyCents: 400_000 });
+    expect(living.lender!.assessedLivingMonthlyCents).toBe(400_000);
+    expect(living.lender!.livingCostSource).toBe("override");
+    expect(living.hero!.borrowCents).toBe(125_580_000);
+    // DTI → 1×: the hero is the cap exactly, and the ratio reads one.
+    const capped = homeBuying(ctx, { dtiMultiple: "1" });
+    expect(capped.hero!.borrowCents).toBe(20_930_000);
+    expect(capped.lender!.dtiCapCents).toBe(20_930_000);
+    expect(capped.lender!.dtiCapped).toBe(true);
+    expect(capped.lender!.dtiRatioText).toBe("1.0");
+    // Decimal buffers ride through as strings: 6.5 + 2.75 = 9.25, no float shimmer.
+    expect(homeBuying(ctx, { bufferPercentagePoints: "2.75" }).lender!.assessmentRatePercent).toBe(
+      "9.25",
+    );
+    // There is no shared rental income this entry, so the rent chip moves no figure (entry 6
+    // wires the one it will move) — only the chip's own echo changes.
+    const withRent50 = homeBuying(ctx, { rentIncludedPercent: "50" });
+    expect(withRent50.lender!.rentIncludedPercent).toBe("50");
+    expect(withRent50.lender!.headroomMonthlyCents).toBe(base.lender!.headroomMonthlyCents);
+    expect({ ...withRent50, lender: { ...withRent50.lender!, rentIncludedPercent: "80" } }).toEqual(
+      base,
+    );
+  });
+
   it("rejects malformed bodies with Validation", () => {
     const { ctx } = seeded();
     expect(() => homeBuying(ctx, { annualRatePercent: "6.09abc" })).toThrowError(
@@ -552,6 +697,34 @@ describe("homeBuying", () => {
     expect(() => homeBuying(ctx, { lenderBuffer: 3 } as never)).toThrowError(
       expect.objectContaining({ code: "Validation" }),
     );
+    // The chip overrides keep their bounds (the plan's): buffer 0–10 pp, living costs
+    // 0–10 000 000 cents, rent 0–100 %, card rate 0–10 %/mo, DTI 1–15 ×.
+    expect(() => homeBuying(ctx, { bufferPercentagePoints: "-1" })).toThrowError(
+      expect.objectContaining({ code: "Validation" }),
+    );
+    expect(() => homeBuying(ctx, { bufferPercentagePoints: "11" })).toThrowError(
+      expect.objectContaining({ code: "Validation" }),
+    );
+    expect(() => homeBuying(ctx, { livingExpensesMonthlyCents: -1 })).toThrowError(
+      expect.objectContaining({ code: "Validation" }),
+    );
+    expect(() => homeBuying(ctx, { livingExpensesMonthlyCents: 10_000_001 })).toThrowError(
+      expect.objectContaining({ code: "Validation" }),
+    );
+    expect(() => homeBuying(ctx, { rentIncludedPercent: "101" })).toThrowError(
+      expect.objectContaining({ code: "Validation" }),
+    );
+    expect(() => homeBuying(ctx, { cardRatePercentPerMonth: "10.5" })).toThrowError(
+      expect.objectContaining({ code: "Validation" }),
+    );
+    expect(() => homeBuying(ctx, { dtiMultiple: "0" })).toThrowError(
+      expect.objectContaining({ code: "Validation" }),
+    );
+    expect(() => homeBuying(ctx, { dtiMultiple: "16" })).toThrowError(
+      expect.objectContaining({ code: "Validation" }),
+    );
+    // The bounds are inclusive and decimal strings inside them are fine.
+    expect(homeBuying(ctx, { bufferPercentagePoints: "10", dtiMultiple: "15" }).status).toBe("ok");
   });
 
   it("asks non-people to sign in first", () => {

@@ -55,6 +55,26 @@ const plan = (over: Partial<HomeBuyingPlan> = {}): HomeBuyingPlan => ({
     leftForActualLifeMonthlyCents: 500_000,
     placeUpToCents: 160_500_000,
   },
+  lender: {
+    bufferPercentagePoints: "3",
+    rentIncludedPercent: "80",
+    cardRatePercentPerMonth: "3.8",
+    dtiMultiple: "6",
+    assessmentRatePercent: "9.5",
+    hemMonthlyCents: 483_333,
+    assessedLivingMonthlyCents: 500_000,
+    livingCostSource: "yours",
+    cardCommitmentMonthlyCents: 38_000,
+    headroomMonthlyCents: 989_500,
+    serviceableBorrowCents: 117_677_953,
+    dtiCapCents: 125_580_000,
+    dtiCapped: false,
+    // The hero above is the same lender borrow; the tiles show all three figures side by side.
+    borrowCents: 160_000_000,
+    dtiRatioText: "5.6",
+    sharedCardLimitsCents: 1_000_000,
+    simpleBorrowCents: 162_561_619,
+  },
   calculator: {
     amountCents: 160_000_000,
     annualRatePercent: "6.5",
@@ -154,6 +174,7 @@ describe("HomeBuyingPage", () => {
       plan({
         status: "empty",
         hero: null,
+        lender: null,
         nextPayDate: null,
         inputs: {
           ...plan().inputs,
@@ -221,7 +242,22 @@ describe("HomeBuyingPage", () => {
   });
 
   it("warns plainly instead of showing a hero number with no headroom", async () => {
-    vi.mocked(api.fetchHomeBuying).mockResolvedValue(plan({ status: "noHeadroom", hero: null }));
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(
+      plan({
+        status: "noHeadroom",
+        hero: null,
+        // The lender view still works its subtraction — living and commitments eat the whole
+        // take-home, so the walk never starts: borrow 0, ratio "0.0".
+        lender: {
+          ...plan().lender!,
+          headroomMonthlyCents: -88_000,
+          serviceableBorrowCents: 0,
+          borrowCents: 0,
+          dtiCapped: false,
+          dtiRatioText: "0.0",
+        },
+      }),
+    );
     renderPage();
     await screen.findByTestId("no-headroom-warning");
     expect(screen.queryByTestId("hero-borrow")).toBeNull();
@@ -232,5 +268,217 @@ describe("HomeBuyingPage", () => {
     );
     // The calculator keeps answering from the server's figures, hero or no hero.
     expect(screen.getByTestId("calc-monthly").textContent).toContain("$10,100");
+  });
+
+  // ————— Lender-style estimate card (story 15.3) —————
+
+  it("shows the five assumption chips at the server's echo and the three tiles side by side", async () => {
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(plan());
+    renderPage();
+    await screen.findByTestId("lender-card");
+    expect(screen.getByTestId("lender-card").textContent).toContain(
+      "What a bank is likely to say, using rules lenders use.",
+    );
+    // Mockup `.achip` anatomy: label and value with a pencil; no dots, no resets at defaults.
+    expect(
+      screen.getByRole("button", { name: "Assessment buffer: +3% (tests at 9.5%). Edit" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Living expenses: higher of yours ($5,000) or HEM ($4,833). Edit",
+      }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Rent counted at: 80%. Edit" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Card limits: 3.8% a month ($10,000 → $380). Edit",
+      }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Debt-to-income cap: 6×. Edit" })).toBeTruthy();
+    expect(screen.queryByRole("img", { name: "changed" })).toBeNull();
+    expect(screen.queryByTestId("lender-reset-all")).toBeNull();
+    // The tiles: the simple figure keeps its own row, the lender figure is the hero's.
+    expect(screen.getByTestId("simple-tile").textContent).toContain("$1,625,616");
+    expect(screen.getByTestId("simple-tile").textContent).toContain(
+      "Income, spending and rate only",
+    );
+    expect(screen.getByTestId("lender-tile").textContent).toContain("$1,600,000");
+    expect(screen.getByTestId("lender-tile").textContent).toContain("Used for the number above");
+    expect(screen.getByTestId("dti-tile").textContent).toContain("5.6×");
+    expect(screen.getByTestId("dti-tile").textContent).toContain("Under the 6× cap");
+  });
+
+  it("hides the lender card from the empty planner", async () => {
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(
+      plan({ status: "empty", hero: null, lender: null, nextPayDate: null }),
+    );
+    renderPage();
+    await screen.findByTestId("empty-prompt");
+    expect(screen.queryByTestId("lender-card")).toBeNull();
+  });
+
+  it("cancels an untouched chip edit: no override, no dot, no Reset all", async () => {
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(plan());
+    renderPage();
+    await screen.findByTestId("lender-card");
+    // Open the living chip and click away without touching the pre-filled dollars.
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Living expenses: higher of yours ($5,000) or HEM ($4,833). Edit",
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Rent counted at: 80%. Edit" }));
+    await userEvent.keyboard("{Escape}");
+    // Nothing was edited: no override went out, and the chip stays unmarked.
+    expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({});
+    expect(screen.queryByRole("img", { name: "changed" })).toBeNull();
+    expect(screen.queryByTestId("lender-reset-all")).toBeNull();
+  });
+
+  it("keeps Reset all on screen while a chip editor is open", async () => {
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(plan());
+    renderPage();
+    await screen.findByTestId("lender-card");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Assessment buffer: +3% (tests at 9.5%). Edit" }),
+    );
+    await userEvent.clear(screen.getByTestId("chip-input-assessment-buffer"));
+    await userEvent.type(screen.getByTestId("chip-input-assessment-buffer"), "0");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(screen.getByTestId("lender-reset-all")).toBeTruthy());
+    // Reopen the changed chip's own editor: Reset all stays on screen while its per-chip
+    // reset hides behind the editor.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Assessment buffer: +3% (tests at 9.5%). Edit" }),
+    );
+    expect(screen.getByTestId("lender-reset-all")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reset assessment buffer" })).toBeNull();
+  });
+
+  it("sends a chip override on Enter, marks the chip and rides it home on reset", async () => {
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(plan());
+    renderPage();
+    await screen.findByTestId("lender-card");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Assessment buffer: +3% (tests at 9.5%). Edit" }),
+    );
+    const input = screen.getByTestId("chip-input-assessment-buffer") as HTMLInputElement;
+    expect(input.value).toBe("3");
+    await userEvent.clear(input);
+    await userEvent.type(input, "0");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({
+        bufferPercentagePoints: "0",
+      }),
+    );
+    // The changed dot and the per-chip reset appear; "Reset all" joins them.
+    await screen.findByRole("img", { name: "changed" });
+    expect(screen.getByTestId("lender-reset-all")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Reset assessment buffer" }));
+    await vi.waitFor(() =>
+      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({}),
+    );
+    expect(screen.queryByRole("img", { name: "changed" })).toBeNull();
+  });
+
+  it("keeps the editor open on text out of bounds and cancels on Escape", async () => {
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(plan());
+    renderPage();
+    await screen.findByTestId("lender-card");
+    await userEvent.click(screen.getByRole("button", { name: "Debt-to-income cap: 6×. Edit" }));
+    const input = screen.getByTestId("chip-input-debt-to-income-cap") as HTMLInputElement;
+    await userEvent.clear(input);
+    await userEvent.type(input, "16");
+    await userEvent.keyboard("{Enter}");
+    // Out of bounds: nothing posted, the editor stays open and marked.
+    expect(input.isConnected).toBe(true);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({});
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByTestId("chip-input-debt-to-income-cap")).toBeNull();
+    // And a valid decimal commits verbatim — the server adds, no float shimmer here.
+    await userEvent.click(screen.getByRole("button", { name: "Debt-to-income cap: 6×. Edit" }));
+    await userEvent.clear(screen.getByTestId("chip-input-debt-to-income-cap"));
+    await userEvent.type(screen.getByTestId("chip-input-debt-to-income-cap"), "5.5");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({ dtiMultiple: "5.5" }),
+    );
+  });
+
+  it("sends several chip overrides together and clears them with Reset all", async () => {
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(plan());
+    renderPage();
+    await screen.findByTestId("lender-card");
+    await userEvent.click(screen.getByRole("button", { name: "Rent counted at: 80%. Edit" }));
+    await userEvent.clear(screen.getByTestId("chip-input-rent-counted-at"));
+    await userEvent.type(screen.getByTestId("chip-input-rent-counted-at"), "50");
+    await userEvent.keyboard("{Enter}");
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Living expenses: higher of yours ($5,000) or HEM ($4,833). Edit",
+      }),
+    );
+    await userEvent.clear(screen.getByTestId("chip-input-living-expenses"));
+    await userEvent.type(screen.getByTestId("chip-input-living-expenses"), "1,400");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({
+        rentIncludedPercent: "50",
+        livingExpensesMonthlyCents: 140_000,
+      }),
+    );
+    await userEvent.click(screen.getByTestId("lender-reset-all"));
+    await vi.waitFor(() =>
+      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({}),
+    );
+  });
+
+  it("shows the yours-only living wording without a HEM and reads the DTI tile at the cap", async () => {
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(
+      plan({
+        lender: {
+          ...plan().lender!,
+          hemMonthlyCents: null,
+          livingCostSource: "yours",
+          dtiCapped: true,
+          dtiRatioText: "6.0",
+        },
+      }),
+    );
+    renderPage();
+    await screen.findByTestId("lender-card");
+    // Without this FY's HEM the chip drops the comparison (matrix: "HEM unset").
+    expect(
+      screen.getByRole("button", { name: "Living expenses: your spending ($5,000). Edit" }),
+    ).toBeTruthy();
+    // And with the cap bound, the tile reads it (matrix: "DTI cap binds").
+    expect(screen.getByTestId("dti-tile").textContent).toContain("6.0×");
+    expect(screen.getByTestId("dti-tile").textContent).toContain("At the 6× cap");
+  });
+
+  it("keeps chip overrides through a rate slide, merging into one body", async () => {
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(plan());
+    renderPage();
+    await screen.findByTestId("lender-card");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Card limits: 3.8% a month ($10,000 → $380). Edit" }),
+    );
+    await userEvent.clear(screen.getByTestId("chip-input-card-limits"));
+    await userEvent.type(screen.getByTestId("chip-input-card-limits"), "0");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({
+        cardRatePercentPerMonth: "0",
+      }),
+    );
+    await userEvent.type(screen.getByTestId("rate-input"), "7");
+    await vi.waitFor(() =>
+      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({
+        annualRatePercent: "6.57",
+        cardRatePercentPerMonth: "0",
+      }),
+    );
   });
 });

@@ -49,6 +49,13 @@ export {
   repaymentFor,
 } from "./planner/borrowing-power.ts";
 export {
+  type LivingCostSource,
+  SERVICEABILITY_DEFAULTS,
+  type ServiceabilityInput,
+  type ServiceabilityResult,
+  serviceability,
+} from "./planner/serviceability.ts";
+export {
   calculatePriceRisePercentage,
   getCadenceGraceDays,
   getPaymentMatchingWindow,
