@@ -7,7 +7,12 @@
 // `scenarios` array adds the rows the Scenarios card shows. Properties and saved plans are
 // later entries and deliberately absent.
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { HomeBuyingOverrides, HomeBuyingScenarioInput, ScenarioRow } from "../api.ts";
+import type {
+  HomeBuyingOverrides,
+  HomeBuyingScenarioInput,
+  HomeBuyingStressView,
+  ScenarioRow,
+} from "../api.ts";
 import { MascotIcon } from "../components/MascotLogo.tsx";
 import { useHomeBuying } from "../hooks/useHomeBuying.ts";
 import { formatWholeDollars, parseCents } from "../lib/money.ts";
@@ -359,6 +364,138 @@ function Tile({ title, value, note, accent = false, testid }: TileProps) {
         {value}
       </div>
       <div className="mt-1 text-xs text-muted-foreground">{note}</div>
+    </div>
+  );
+}
+
+/** One bar's fill width: the row's left as a share of the largest row — presentation only,
+ *  the money itself is the server's (HB-12). A negative row clamps to an empty bar. */
+function stressBarWidth(leftCents: number, maxLeftCents: number): string {
+  if (maxLeftCents <= 0) return "0%";
+  return `${((Math.max(leftCents, 0) / maxLeftCents) * 100).toFixed(1)}%`;
+}
+
+const STRESS_BAR = "h-2.5 overflow-hidden rounded-full border border-border bg-background";
+const STRESS_FILL = "block h-full rounded-full bg-border";
+
+/**
+ * The "What's left if rates misbehave" card (story HB-6 entry 5, mockup :244–247): one `.sb`
+ * bar row per scenario rate plus the hatched stress row, every row re-pricing the SAME loan
+ * — only the rate moves. The selected card's row sits bold with a primary fill, like `.sb.on`.
+ * Below the bars: the pass chip when the stress row survives usual spending, a plain warning
+ * with the monthly shortfall when it doesn't, and wording that invites the missing figure
+ * when take-home pay or usual spending is unknown — never a pass on an unknown.
+ */
+function StressCard(props: {
+  readonly stress: HomeBuyingStressView;
+  readonly scenarios: readonly Scenario[];
+  readonly selectedIndex: number;
+  /** The plan rate the hatched row sits above — the caption's "plan rate plus 3%". */
+  readonly ratePercent: string;
+  readonly takeHomeKnown: boolean;
+  /** Hero borrow for the caption's "same loan" clause; null until there's a hero. */
+  readonly heroBorrowCents: number | null;
+  readonly termYears: number;
+}) {
+  const { stress, scenarios, selectedIndex, ratePercent, takeHomeKnown, heroBorrowCents } = props;
+  const maxLeftCents = Math.max(0, ...stress.rows.map((row) => row.leftMonthlyCents));
+  const afterSpendingCents = stress.leftAfterSpendingMonthlyCents;
+  return (
+    <div className="mt-4 rounded-xl border border-border bg-card p-4" data-testid="stress-card">
+      <h3 className="m-0 text-sm font-semibold">What&#8217;s left if rates misbehave</h3>
+      <p className="m-0 mt-1 text-xs text-muted-foreground">
+        Monthly, after repayments and home costs
+      </p>
+      <div className="mt-3 flex flex-col gap-3">
+        {stress.rows.map((row, index) => {
+          const selected = !row.isStress && index === selectedIndex;
+          return (
+            <div
+              // biome-ignore lint/suspicious/noArrayIndexKey: read-only rows, the request index is their identity
+              key={`${index}:${row.annualRatePercent}`}
+              className={cn(
+                "grid grid-cols-[96px_1fr_74px] items-center gap-2.5 text-[13px] tabular-nums",
+                selected ? "font-semibold text-foreground" : "text-muted-foreground",
+              )}
+              data-testid={`stress-row-${index}`}
+            >
+              <span className="truncate">
+                {row.isStress
+                  ? `+${stress.bufferPercentagePoints}% \u00b7 ${row.annualRatePercent}%`
+                  : `${scenarios[index]?.name ?? "?"} \u00b7 ${row.annualRatePercent}%`}
+              </span>
+              {/* Widths are a share of the largest row — the mockup's `.sb .tr`, no money here. */}
+              <div className={STRESS_BAR} aria-hidden="true">
+                <i
+                  className={cn(
+                    STRESS_FILL,
+                    row.isStress
+                      ? "bg-[repeating-linear-gradient(135deg,var(--border)_0_4px,var(--background)_4px_8px)]"
+                      : selected && "bg-primary",
+                  )}
+                  style={{ width: stressBarWidth(row.leftMonthlyCents, maxLeftCents) }}
+                />
+              </div>
+              <b className="text-right font-semibold text-foreground">
+                {formatWholeDollars(row.leftMonthlyCents)}
+              </b>
+            </div>
+          );
+        })}
+      </div>
+
+      {stress.survivesRateJump ? (
+        <div className="mt-3.5 flex flex-wrap items-center gap-2">
+          {/* The mockup's `.achip.pass` (:192): accent fill, primary text. */}
+          <span
+            className="inline-flex items-center gap-1.5 rounded-md border border-accent bg-accent px-2.5 py-1 text-xs font-semibold text-primary"
+            data-testid="stress-pass"
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M5 12.5l4.5 4.5L19 7.5" />
+            </svg>
+            Survives a {stress.bufferPercentagePoints}% rate jump ({stress.stressAnnualRatePercent}
+            %)
+          </span>
+        </div>
+      ) : (
+        <p className="m-0 mt-3.5 text-xs text-warning" data-testid="stress-warning">
+          {!takeHomeKnown ? (
+            <>
+              We can&#8217;t see shared pay yet — type your take-home pay and we&#8217;ll run the
+              check.
+            </>
+          ) : afterSpendingCents === null ? (
+            <>
+              Share or type your usual spending and we&#8217;ll check you survive the{" "}
+              {stress.stressAnnualRatePercent}% rate.
+            </>
+          ) : (
+            <>
+              Doesn&#8217;t survive the jump — {formatWholeDollars(-afterSpendingCents)} a month
+              short at {stress.stressAnnualRatePercent}%.
+            </>
+          )}
+        </p>
+      )}
+
+      <p className="m-0 mt-3 text-xs text-muted-foreground" data-testid="stress-caption">
+        The hatched row is the lender&#8217;s test rate: {ratePercent}% plus{" "}
+        {stress.bufferPercentagePoints}%. Every row keeps the same loan
+        {heroBorrowCents === null
+          ? "."
+          : `, ${formatWholeDollars(heroBorrowCents)} over ${props.termYears} years.`}
+      </p>
     </div>
   );
 }
@@ -889,6 +1026,22 @@ export function HomeBuyingPage() {
           />
         </div>
       </div>
+
+      {/* The rate-stress table (story HB-6 entry 5, HB-6 "What's left if rates misbehave"):
+          one bar per scenario rate plus the hatched stress row — every bar re-prices the
+          hero's own loan, only the rate moves. Bar widths are a share of the largest row:
+          presentation only, the web never sums money. Rows index-map the request like 15.4. */}
+      {plan?.stress !== undefined && (
+        <StressCard
+          stress={plan.stress}
+          scenarios={scenarios}
+          selectedIndex={selectedIndex}
+          ratePercent={plan.inputs.annualRatePercent}
+          takeHomeKnown={plan.status !== "empty"}
+          heroBorrowCents={hero?.borrowCents ?? null}
+          termYears={plan.inputs.termYears}
+        />
+      )}
 
       {lender !== null && (
         <div className="mt-4 rounded-xl border border-border bg-card p-4" data-testid="lender-card">

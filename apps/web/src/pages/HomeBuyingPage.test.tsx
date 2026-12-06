@@ -826,4 +826,135 @@ describe("HomeBuyingPage", () => {
     );
     await vi.waitFor(() => expect(lastBody()).toEqual(seedBody()));
   });
+
+  // ———— Rate-stress card (story HB-6 entry 5) ————
+
+  /**
+   * A mock server whose stress view follows the request: bars leave 2 000 000 minus
+   * rate × $1,000 a month, the hatched row sits at the plan rate plus the buffer chip and
+   * the check subtracts the body's spending (or the fixture's 5 000) — so typing $30,000.00
+   * of spending visibly flips the chip into the warning.
+   */
+  function mockStressServer(): void {
+    vi.mocked(api.fetchHomeBuying).mockImplementation(async (overrides) => {
+      const rate = overrides.annualRatePercent ?? "6.5";
+      const buffer = overrides.bufferPercentagePoints ?? "3";
+      const stressRate = String(Number(rate) + Number(buffer));
+      const leftAt = (r: string): number => 2_000_000 - Math.round(Number(r) * 100_000);
+      const rows = overrides.scenarios?.map((s) => ({
+        name: s.name,
+        annualRatePercent: s.annualRatePercent,
+        termYears: s.termYears,
+        rateVariabilityPercent: s.rateVariabilityPercent ?? null,
+        repaymentMonthlyCents: Math.round(Number(s.annualRatePercent) * 100_000),
+        leftForActualLifeFortnightlyCents: Math.round(Number(s.annualRatePercent) * 10_000),
+      }));
+      if (rows === undefined) return plan();
+      const after = leftAt(stressRate) - (overrides.usualSpendingMonthlyCents ?? 500_000);
+      return plan({
+        inputs: { ...plan().inputs, annualRatePercent: rate },
+        scenarios: rows,
+        stress: {
+          stressAnnualRatePercent: stressRate,
+          bufferPercentagePoints: buffer,
+          survivesRateJump: after >= 0,
+          leftAfterSpendingMonthlyCents: after,
+          rows: [
+            ...rows.map((r) => ({
+              annualRatePercent: r.annualRatePercent,
+              leftMonthlyCents: leftAt(r.annualRatePercent),
+              isStress: false,
+            })),
+            { annualRatePercent: stressRate, leftMonthlyCents: leftAt(stressRate), isStress: true },
+          ],
+        },
+      });
+    });
+  }
+
+  it("shows a bar per scenario rate plus the hatched stress row at the test rate", async () => {
+    mockStressServer();
+    renderPage();
+    await screen.findByTestId("stress-card");
+    // The seeded card A at 6.5 % and the hatched row at 6.5 + 3 = 9.5 %; amounts are the
+    // server's rows in whole dollars, only the rate moved between bars.
+    const rowA = screen.getByTestId("stress-row-0");
+    expect(rowA.textContent).toContain(`${TODAY} \u00b7 6.5%`);
+    expect(rowA.textContent).toContain("$13,500");
+    expect(rowA.className).toContain("font-semibold"); // the selected row sits bold
+    expect(rowA.querySelector("i")?.className).toContain("bg-primary");
+    const stressRow = screen.getByTestId("stress-row-1");
+    expect(stressRow.textContent).toContain("+3% \u00b7 9.5%");
+    expect(stressRow.textContent).toContain("$10,500");
+    expect(stressRow.className).not.toContain("font-semibold"); // the row label stays quiet
+    expect(stressRow.querySelector("i")?.className).toContain("repeating-linear-gradient");
+    // Passing check: 10 500 − the 5 000 spending — the chip carries the buffer and the rate.
+    expect(screen.getByTestId("stress-pass").textContent).toContain(
+      "Survives a 3% rate jump (9.5%)",
+    );
+    // The caption names the test rate and the one loan every row keeps.
+    expect(screen.getByTestId("stress-caption").textContent).toContain("6.5% plus 3%");
+    expect(screen.getByTestId("stress-caption").textContent).toContain(
+      "Every row keeps the same loan, $1,600,000 over 30 years.",
+    );
+  });
+
+  it("flips the chip to a plain warning once spending crosses the stress line", async () => {
+    mockStressServer();
+    renderPage();
+    await screen.findByTestId("stress-pass");
+    // $30,000.00 a month is past the 10 500 left at 9.5 %: the chip gives way to the
+    // shortfall — 30 000 − 10 500 = 19 500 a month.
+    await userEvent.clear(screen.getByTestId("usual-spending-input"));
+    await userEvent.type(screen.getByTestId("usual-spending-input"), "30000");
+    await vi.waitFor(() => expect(screen.queryByTestId("stress-pass")).toBeNull());
+    const warning = await screen.findByTestId("stress-warning");
+    expect(warning.textContent).toContain("$19,500");
+    expect(warning.textContent).toContain("9.5%");
+    expect(warning.className).toContain("text-warning");
+  });
+
+  it("invites spending when the plan has no spending figure", async () => {
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(
+      plan({
+        inputs: { ...plan().inputs, usualSpendingMonthlyCents: null },
+        scenarios: [
+          {
+            name: TODAY,
+            annualRatePercent: "6.5",
+            termYears: 30,
+            rateVariabilityPercent: null,
+            repaymentMonthlyCents: 650_000,
+            leftForActualLifeFortnightlyCents: 300_000,
+          },
+        ],
+        stress: {
+          stressAnnualRatePercent: "9.5",
+          bufferPercentagePoints: "3",
+          survivesRateJump: false,
+          leftAfterSpendingMonthlyCents: null,
+          rows: [
+            { annualRatePercent: "6.5", leftMonthlyCents: 1_350_000, isStress: false },
+            { annualRatePercent: "9.5", leftMonthlyCents: 1_050_000, isStress: true },
+          ],
+        },
+      }),
+    );
+    renderPage();
+    // The bars still draw — the check just cannot pass without a spending figure.
+    await screen.findByTestId("stress-row-1");
+    const warning = await screen.findByTestId("stress-warning");
+    expect(warning.textContent).toContain("Share or type your usual spending");
+    expect(warning.textContent).toContain("9.5%");
+    expect(screen.queryByTestId("stress-pass")).toBeNull();
+  });
+
+  it("hides the stress card when the plan carries no stress view", async () => {
+    mockServer();
+    renderPage();
+    await screen.findByTestId("hero-card");
+    // mockServer predates the stress view: its plans carry scenario rows but never a
+    // `stress` key, so the card stays hidden and the 15.1/15.3 page answers as it did.
+    expect(screen.queryByTestId("stress-card")).toBeNull();
+  });
 });

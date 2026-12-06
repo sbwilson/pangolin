@@ -32,7 +32,16 @@
 //              +3 pp the walks answer 30 841 966 (9.5 %), 29 551 549 (10 %) and 28 350 814
 //              (10.5 %), none near the 148 200 000 cap; their own borrow costs 194 943 /
 //              196 608 / 198 234 a month at those rates (walk), leaving 1 332 557 / 1 330 892
-//              / 1 329 266 a month — 615 026 / 614 258 / 613 507 a fortnight.
+//              / 1 329 266 a month — 615 026 / 614 258 / 613 507 a fortnight;
+//   stress     (story HB-6 entry 5) one bar per scenario rate plus the hatched row, all on
+//              the scenariosBody hero's fixed loan 29 551 549 — min repayments 186 786 (6.5 %),
+//              196 608 (7 %, the hero's own), 206 629 (7.5 %) and 259 336 (10 %, by the walk's
+//              duality: 29 551 549 is exactly what a 259 336 repayment buys at 10 %, so that
+//              loan at 10 % costs 259 336). Off the 1 527 500 take-home the bars leave
+//              1 340 714 / 1 330 892 / 1 320 871 / 1 268 164, and the check ends
+//              1 268 164 − 1 230 164 = 38 000 — the stress row is always take-home minus the
+//              headroom, i.e. assessed living plus the commitment, so the seeded plan survives
+//              its jump by exactly the card payment.
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -239,6 +248,10 @@ describe("POST /api/planning/home-buying on the seeded world", () => {
     });
     // First shared pay anchor: 2026-07-03 fortnightly (calendar) → next pay 2026-07-17.
     expect(body.nextPayDate).toBe("2026-07-17");
+    // Without the scenarios array neither the HB-8 rows nor the HB-6 stress view ship: the
+    // response carries none of those keys, byte-identical to before they existed.
+    expect(JSON.stringify(body)).not.toContain("scenarios");
+    expect(JSON.stringify(body)).not.toContain("stress");
     // Compute-only (HB-11): the route leaves no trace in the audit log.
     expect(auditCount()).toBe(before);
   });
@@ -249,9 +262,10 @@ describe("POST /api/planning/home-buying on the seeded world", () => {
     expect(asB.status).toBe(200);
     expect(JSON.stringify(asB.body)).toBe(JSON.stringify(asA.body));
     // The same guard holds for a scenarios body (story HB-8 entry 4): A's private cards and
-    // accounts never feed a row, so B reads the identical bytes.
+    // accounts never feed a row, so B reads the identical bytes — the HB-6 stress view too.
     const scenA = await ask(scenariosBody);
     const scenB = await ask(scenariosBody, "user-b");
+    expect(scenA.body.stress).toBeDefined();
     expect(JSON.stringify(scenB.body)).toBe(JSON.stringify(scenA.body));
   });
 
@@ -374,6 +388,107 @@ describe("POST /api/planning/home-buying on the seeded world", () => {
       body.scenarios.map((row: { rateVariabilityPercent: unknown }) => row.rateVariabilityPercent),
     ).toEqual([null, null, null]);
     // Still compute-only (HB-11): rows leave no trace either.
+    expect(auditCount()).toBe(before);
+  });
+
+  it("prices the stress bars on the hero's fixed loan and survives by the card payment", async () => {
+    const before = auditCount();
+    const { status, body } = await ask(scenariosBody);
+    expect(status).toBe(200);
+    const stress = body.stress;
+    // The hatched row is the lender card's "tests at" figure: 7 + 3 = 10, one decimal.
+    expect(stress.stressAnnualRatePercent).toBe("10");
+    expect(stress.stressAnnualRatePercent).toBe(body.lender.assessmentRatePercent);
+    expect(stress.bufferPercentagePoints).toBe("3");
+    // Request-order rows plus the hatched row last, every bar the hero's 29 551 549 (the
+    // header's stress note: 186 786 / 196 608 / 206 629 / 259 336 off 1 527 500).
+    const bars = (planBody: {
+      stress: { rows: { annualRatePercent: string; leftMonthlyCents: number }[] };
+    }) => planBody.stress.rows.map((row) => [row.annualRatePercent, row.leftMonthlyCents]);
+    expect(bars(body)).toEqual([
+      ["6.5", 1_340_714],
+      ["7", 1_330_892],
+      ["7.5", 1_320_871],
+      ["10", 1_268_164],
+    ]);
+    expect(stress.rows.map((row: { isStress: boolean }) => row.isStress)).toEqual([
+      false,
+      false,
+      false,
+      true,
+    ]);
+    // The check: 1 268 164 − 1 230 164 spending = 38 000 — the stress row is take-home minus
+    // the headroom, so the plan survives its jump by exactly the card's monthly payment.
+    expect(stress.leftAfterSpendingMonthlyCents).toBe(38_000);
+    expect(stress.survivesRateJump).toBe(true);
+    // Still compute-only (HB-11).
+    expect(auditCount()).toBe(before);
+  });
+
+  it("moves the hatched row with the buffer chip and flips the check past the line", async () => {
+    const before = auditCount();
+    // Buffer → 2 pp: the test rate follows to 9 % and the hero walks at it — 32 230 762,
+    // still far under the 148 200 000 cap — so its hatched row costs the headroom 259 336
+    // again (the walk's duality) and reads the same 1 268 164, surviving by the same 38 000.
+    const two = await ask({ ...scenariosBody, bufferPercentagePoints: "2" });
+    expect(two.status).toBe(200);
+    expect(two.body.stress.stressAnnualRatePercent).toBe("9");
+    expect(two.body.stress.bufferPercentagePoints).toBe("2");
+    expect(two.body.lender.assessmentRatePercent).toBe("9");
+    expect(two.body.hero.borrowCents).toBe(32_230_762);
+    expect(two.body.stress.rows.at(-1)).toEqual({
+      annualRatePercent: "9",
+      leftMonthlyCents: 1_268_164,
+      isStress: true,
+    });
+    expect(two.body.stress.leftAfterSpendingMonthlyCents).toBe(38_000);
+    expect(two.body.stress.survivesRateJump).toBe(true);
+
+    // Living-costs override 400 000: headroom 1 527 500 − 400 000 − 38 000 = 1 089 500 and
+    // the 10 % walk's 124 149 415 (under the cap), so the hatched row — the override plus
+    // the commitment — leaves 438 000; against the 1 230 164 spending that is 792 164 short
+    // a month and the check fails with the shortfall.
+    const flipped = await ask({ ...scenariosBody, livingExpensesMonthlyCents: 400_000 });
+    expect(flipped.status).toBe(200);
+    expect(flipped.body.stress.survivesRateJump).toBe(false);
+    expect(flipped.body.stress.rows.at(-1)).toEqual({
+      annualRatePercent: "10",
+      leftMonthlyCents: 438_000,
+      isStress: true,
+    });
+    expect(flipped.body.stress.leftAfterSpendingMonthlyCents).toBe(-792_164);
+    // Every stress ask rode the compute-only path (HB-11): still no audit rows.
+    expect(auditCount()).toBe(before);
+  });
+
+  it("flips the check on typed home costs — the cushion is exactly the card payment", async () => {
+    // Hand derivation: serviceability's headroom takes no home costs (15.3), so the walk's
+    // hero stays 29 551 549 however the home-cost field moves; the hatched row costs the
+    // headroom 259 336, leaving 1 527 500 − 259 336 − H a month and, after the 1 230 164
+    // spending, exactly 38 000 − H — the cushion IS the card commitment. 38 000 survives
+    // (≥ 0 passes); a cent more fails by the cent (matrix row "Survives flips", amended
+    // 2026-12-07: home costs decouple from the walk, typed spending does not).
+    const before = auditCount();
+    const at = await ask({ ...scenariosBody, homeCostsMonthlyCents: 38_000 });
+    expect(at.status).toBe(200);
+    expect(at.body.hero.borrowCents).toBe(29_551_549);
+    expect(at.body.stress.rows.at(-1)).toEqual({
+      annualRatePercent: "10",
+      leftMonthlyCents: 1_230_164,
+      isStress: true,
+    });
+    expect(at.body.stress.leftAfterSpendingMonthlyCents).toBe(0);
+    expect(at.body.stress.survivesRateJump).toBe(true);
+
+    const past = await ask({ ...scenariosBody, homeCostsMonthlyCents: 38_001 });
+    expect(past.status).toBe(200);
+    expect(past.body.stress.rows.at(-1)).toEqual({
+      annualRatePercent: "10",
+      leftMonthlyCents: 1_230_163,
+      isStress: true,
+    });
+    expect(past.body.stress.leftAfterSpendingMonthlyCents).toBe(-1);
+    expect(past.body.stress.survivesRateJump).toBe(false);
     expect(auditCount()).toBe(before);
   });
 

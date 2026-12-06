@@ -2349,6 +2349,33 @@ export interface ScenarioRow {
   readonly leftForActualLifeFortnightlyCents: number;
 }
 
+/**
+ * One bar of the rate-stress table (story HB-6 entry 5): the hero's own loan re-priced at
+ * one row rate. `leftMonthlyCents` is monthly and BEFORE usual spending; the hatched stress
+ * row (`isStress`) prices the plan rate plus the buffer chip.
+ */
+export interface StressRow {
+  readonly annualRatePercent: string;
+  readonly leftMonthlyCents: number;
+  readonly isStress: boolean;
+}
+
+/**
+ * The "What's left if rates misbehave" view (story HB-6 entry 5): bars plus the check that
+ * subtracts usual spending from the stress row and passes only when ≥ 0 survives.
+ */
+export interface HomeBuyingStressView {
+  /** Plan rate plus the buffer chip, one decimal string — "7" + "3" → "10". */
+  readonly stressAnnualRatePercent: string;
+  /** The effective assessment-buffer chip value — "3" unless the request overrides it. */
+  readonly bufferPercentagePoints: string;
+  readonly survivesRateJump: boolean;
+  /** The stress row's left − usual spending; null when spending is unknown. */
+  readonly leftAfterSpendingMonthlyCents: number | null;
+  /** Request-order scenario rows with the hatched stress row appended last. */
+  readonly rows: readonly StressRow[];
+}
+
 /** One compute-only plan: `empty` prompts typed income, `noHeadroom` warns instead of a hero. */
 export interface HomeBuyingPlan {
   readonly asOf: string;
@@ -2364,6 +2391,11 @@ export interface HomeBuyingPlan {
    * request carried no `scenarios`.
    */
   readonly scenarios?: readonly ScenarioRow[];
+  /**
+   * The rate-stress bars and check (story HB-6 entry 5); present exactly when the request
+   * carried `scenarios`, like the rows above.
+   */
+  readonly stress?: HomeBuyingStressView;
 }
 
 /** One scenario card as the request carries it (story HB-8 entry 4). */

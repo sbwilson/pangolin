@@ -1038,6 +1038,9 @@ test.describe("WCAG 1.4.10 320 px reflow audit", () => {
           // render with the second debounced ask. Wait them in so the overflow read below and
           // the axe audit both see them.
           await expect(page.getByTestId("scenarios-card")).toBeVisible();
+          // The stress card ships with the scenario rows (story HB-6): same second ask,
+          // waited in for the same reason.
+          await expect(page.getByTestId("stress-card")).toBeVisible();
         }
 
         const overflow = await page.evaluate(() => ({

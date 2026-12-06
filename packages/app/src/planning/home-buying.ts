@@ -9,6 +9,7 @@ import {
   fortnightlyToMonthlyCents,
   monthlyToFortnightlyCents,
   repaymentFor,
+  SERVICEABILITY_DEFAULTS,
   type ServiceabilityResult,
   serviceability,
 } from "@pangolin/domain";
@@ -27,6 +28,11 @@ export const FALLBACK_ANNUAL_RATE_PERCENT = "6.09";
 
 /** The default loan term, in years, principal & interest — the mockup's "30 years". */
 export const DEFAULT_TERM_YEARS = 30;
+
+/** Private decimal context: the precision-40 half-even clone `serviceability` adds the
+ *  assessment buffer in, so a >20-significant-digit rate still yields the same
+ *  "tests at" string here as the lender view does. */
+const StressDecimal = Decimal.clone({ precision: 40, rounding: Decimal.ROUND_HALF_EVEN });
 
 /** Where an input's number came from: pulled off the shared data, or typed over it. */
 export type HomeBuyingSource = "fromPangolin" | "typed";
@@ -173,6 +179,37 @@ export interface ScenarioRow {
   readonly leftForActualLifeFortnightlyCents: number;
 }
 
+/**
+ * One bar of the rate-stress table (story HB-6 entry 5, HB-6 "What's left if rates
+ * misbehave"): the hero's own loan re-priced at one row rate — only the rate moves, every
+ * row keeps the same loan (mockup caption). `leftMonthlyCents` is monthly and BEFORE usual
+ * spending; the hatched stress row (`isStress`) prices the plan rate plus the buffer chip.
+ */
+export interface StressRow {
+  readonly annualRatePercent: string;
+  /** Take-home − repayment(hero loan @ this rate) − home costs; 0 in the empty planner. */
+  readonly leftMonthlyCents: number;
+  readonly isStress: boolean;
+}
+
+/**
+ * The "What's left if rates misbehave" view (story HB-6 entry 5): the bars above plus the
+ * stress check. The check subtracts usual spending from the stress row's left and passes
+ * only when what survives is ≥ 0 — with spending unknown (or the empty planner) never a
+ * pass. The stress rate equals the lender card's "tests at" figure whenever the hero exists.
+ */
+export interface HomeBuyingStressView {
+  /** Plan rate plus the buffer chip, one decimal string — "6.5" + "3" → "9.5". */
+  readonly stressAnnualRatePercent: string;
+  /** The effective assessment-buffer chip value — "3" unless the body overrides it. */
+  readonly bufferPercentagePoints: string;
+  readonly survivesRateJump: boolean;
+  /** The stress row's left − usual spending; null when spending is unknown. */
+  readonly leftAfterSpendingMonthlyCents: number | null;
+  /** Request-order scenario rows with the hatched stress row appended last. */
+  readonly rows: readonly StressRow[];
+}
+
 export interface HomeBuyingPlan {
   /** `YYYY-MM-DD`: today by the clock. */
   readonly asOf: string;
@@ -194,6 +231,12 @@ export interface HomeBuyingPlan {
    * when the request carried no `scenarios` — the 15.1/15.3 response stays byte-identical.
    */
   readonly scenarios?: readonly ScenarioRow[];
+  /**
+   * The rate-stress bars and check (story HB-6 entry 5). Like the scenario rows, the key is
+   * present exactly when the request carried `scenarios`; a body without them answers the
+   * same bytes as before this view existed.
+   */
+  readonly stress?: HomeBuyingStressView;
 }
 
 /** The monthly figure from shared pay anchors: each net annualised (fortnightly ×26, monthly
@@ -530,6 +573,67 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
     });
   }
 
+  // The rate-stress table (story HB-6 entry 5, HB-6 "What's left if rates misbehave" +
+  // "Stress check"): one bar per scenario rate plus the hatched stress row, every bar the
+  // SAME loan — the hero's borrow clamped ≥ 0 over the top-level term — so only the rate
+  // moves ("Every row keeps the same loan"). Row figures are monthly and BEFORE usual
+  // spending; only the check subtracts spending, and it passes only when what is left at
+  // the stress rate is ≥ 0. The stress rate is the plan rate plus the buffer chip in the
+  // same precision-40 half-even context `serviceability` adds the buffer in, so it equals
+  // the lender card's "tests at" figure whenever the hero exists. Gated on `scenarios`
+  // exactly like 15.4's rows; the
+  // empty planner keeps the scenario-row convention (take-home null → 0 figures, never a
+  // pass). `repaymentFor` is 15.1's oracle — nothing new is computed here, and nothing
+  // persists.
+  let stress: HomeBuyingStressView | undefined;
+  if (parsed.scenarios !== undefined) {
+    const bufferPercentagePoints =
+      parsed.bufferPercentagePoints ?? SERVICEABILITY_DEFAULTS.bufferPercentagePoints;
+    const stressAnnualRatePercent = new StressDecimal(annualRatePercent)
+      .plus(bufferPercentagePoints)
+      .toString();
+    const stressLoanCents = Math.max(heroBorrowCents, 0);
+    const leftAtRate = (rowRate: string): number => {
+      if (takeHomeMonthlyCents === null) return 0;
+      return (
+        takeHomeMonthlyCents -
+        repaymentFor({
+          amountCents: stressLoanCents,
+          annualRatePercent: rowRate,
+          termMonths,
+          startDate: today,
+        }).repaymentMonthlyCents -
+        homeCostsMonthlyCents
+      );
+    };
+    const stressLeftMonthlyCents = leftAtRate(stressAnnualRatePercent);
+    const leftAfterSpendingMonthlyCents =
+      usualSpendingMonthlyCents === null
+        ? null
+        : stressLeftMonthlyCents - usualSpendingMonthlyCents;
+    stress = {
+      stressAnnualRatePercent,
+      bufferPercentagePoints,
+      survivesRateJump:
+        takeHomeMonthlyCents !== null &&
+        leftAfterSpendingMonthlyCents !== null &&
+        leftAfterSpendingMonthlyCents >= 0,
+      leftAfterSpendingMonthlyCents,
+      rows: [
+        ...parsed.scenarios.map((scenario) => ({
+          annualRatePercent: scenario.annualRatePercent,
+          leftMonthlyCents: leftAtRate(scenario.annualRatePercent),
+          isStress: false,
+        })),
+        {
+          annualRatePercent: stressAnnualRatePercent,
+          leftMonthlyCents: stressLeftMonthlyCents,
+          isStress: true,
+        },
+      ],
+    };
+  }
+
   return {
     asOf: todayStr,
     status,
@@ -561,5 +665,6 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
     },
     nextPayDate,
     ...(scenarioRows === undefined ? {} : { scenarios: scenarioRows }),
+    ...(stress === undefined ? {} : { stress }),
   };
 }

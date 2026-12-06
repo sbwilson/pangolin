@@ -822,11 +822,154 @@ describe("homeBuying", () => {
     expect(clears(117_084_468, "7", 778_965)).toBe(false);
   });
 
+  it("prices every stress row on the hero's own loan, hatched row at plan rate plus buffer", () => {
+    const { ctx } = seeded();
+    const plan = homeBuying(ctx, {
+      annualRatePercent: "6.5",
+      termYears: 30,
+      scenarios: [
+        { name: "A", annualRatePercent: "6", termYears: 30 },
+        { name: "B", annualRatePercent: "6.5", termYears: 30 },
+        { name: "C", annualRatePercent: "7", termYears: 30 },
+      ],
+    });
+    const stress = plan.stress!;
+    // The hatched row is the lender card's "tests at" figure: 6.5 + 3 = 9.5, one decimal.
+    expect(stress.stressAnnualRatePercent).toBe("9.5");
+    expect(stress.stressAnnualRatePercent).toBe(plan.lender!.assessmentRatePercent);
+    expect(stress.bufferPercentagePoints).toBe("3");
+    // Every row is the hero's own 122 197 163 (the 9.5 % walk, under the 125 580 000 cap) —
+    // only the rate moves. Its minimum repayments are 732 634 / 772 370 / 812 981 / 1 027 500
+    // a month (each pinned both ways below), so off 1 527 500 take-home the bars read:
+    expect(stress.rows).toEqual([
+      { annualRatePercent: "6", leftMonthlyCents: 794_866, isStress: false },
+      { annualRatePercent: "6.5", leftMonthlyCents: 755_130, isStress: false },
+      { annualRatePercent: "7", leftMonthlyCents: 714_519, isStress: false },
+      { annualRatePercent: "9.5", leftMonthlyCents: 500_000, isStress: true },
+    ]);
+    for (const [rate, rep] of [
+      ["6", 732_634],
+      ["6.5", 772_370],
+      ["7", 812_981],
+    ] as const) {
+      expect(clears(122_197_163, rate, rep)).toBe(true);
+      expect(clears(122_197_163, rate, rep - 1)).toBe(false);
+    }
+    // The hatched row's duality: the hero is the 9.5 % walk's answer for headroom 1 027 500,
+    // so this loan repaid at 9.5 % is the headroom to the cent.
+    expect(clears(122_197_163, "9.5", 1_027_500)).toBe(true);
+    expect(clears(122_197_163, "9.5", 1_027_499)).toBe(false);
+    // The selected scenario's row is the hero's left-for-life — same loan, same rate.
+    expect(stress.rows[1]!.leftMonthlyCents).toBe(plan.hero!.leftForActualLifeMonthlyCents);
+    // The check: the stress row's 500 000 against 500 000 of usual spending — exactly $0
+    // survives, which is a pass.
+    expect(stress.leftAfterSpendingMonthlyCents).toBe(0);
+    expect(stress.survivesRateJump).toBe(true);
+  });
+
+  it("keeps the hatched rate equal to the lender's tests-at figure past 20 digits", () => {
+    const { ctx } = seeded();
+    // The rate field caps the range, never the digits: a 22-significant-digit plan rate
+    // must add the buffer the way `serviceability` does — precision 40, half even — or the
+    // hatched row prices at a string the walk never used.
+    const rate = "6.123456789012345678901";
+    const plan = homeBuying(ctx, {
+      annualRatePercent: rate,
+      termYears: 30,
+      scenarios: [{ name: "A", annualRatePercent: rate, termYears: 30 }],
+    });
+    expect(plan.status).toBe("ok");
+    expect(plan.stress!.stressAnnualRatePercent).toBe("9.123456789012345678901");
+    expect(plan.stress!.stressAnnualRatePercent).toBe(plan.lender!.assessmentRatePercent);
+  });
+
+  it("moves the hatched row and the check with the buffer chip", () => {
+    const { ctx } = seeded();
+    const plan = homeBuying(ctx, {
+      annualRatePercent: "6.5",
+      termYears: 30,
+      bufferPercentagePoints: "2",
+      scenarios: [
+        { name: "A", annualRatePercent: "6", termYears: 30 },
+        { name: "B", annualRatePercent: "6.5", termYears: 30 },
+        { name: "C", annualRatePercent: "7", termYears: 30 },
+      ],
+    });
+    // 6.5 + 2 = 8.5 — the hero, the lender card and the hatched row all follow the chip.
+    expect(plan.stress!.stressAnnualRatePercent).toBe("8.5");
+    expect(plan.stress!.bufferPercentagePoints).toBe("2");
+    expect(plan.lender!.assessmentRatePercent).toBe("8.5");
+    // The 8.5 % walk answers 133 630 118 and the DTI cap 6 × 20 930 000 = 125 580 000 is
+    // the hero — every bar now prices the capped loan, min repayments 752 916 / 793 752 /
+    // 835 487 / 965 602 (pinned both ways), so the bars come off 1 527 500 as:
+    expect(plan.hero!.borrowCents).toBe(125_580_000);
+    expect(plan.stress!.rows).toEqual([
+      { annualRatePercent: "6", leftMonthlyCents: 774_584, isStress: false },
+      { annualRatePercent: "6.5", leftMonthlyCents: 733_748, isStress: false },
+      { annualRatePercent: "7", leftMonthlyCents: 692_013, isStress: false },
+      { annualRatePercent: "8.5", leftMonthlyCents: 561_898, isStress: true },
+    ]);
+    for (const [rate, rep] of [
+      ["6", 752_916],
+      ["6.5", 793_752],
+      ["7", 835_487],
+      ["8.5", 965_602],
+    ] as const) {
+      expect(clears(125_580_000, rate, rep)).toBe(true);
+      expect(clears(125_580_000, rate, rep - 1)).toBe(false);
+    }
+    expect(plan.stress!.leftAfterSpendingMonthlyCents).toBe(61_898);
+    expect(plan.stress!.survivesRateJump).toBe(true);
+  });
+
+  it("flips the check the cent the after-spending figure crosses zero", () => {
+    const { ctx } = seeded();
+    const body = {
+      annualRatePercent: "6.5",
+      termYears: 30,
+      // 10 × 20 930 000 = 209 300 000 keeps the walk uncapped, so the hatched row's duality
+      // holds: the hero repays at 9.5 % exactly its headroom, 1 527 500 − the override.
+      dtiMultiple: "10",
+      scenarios: [{ name: "B", annualRatePercent: "6.5", termYears: 30 }],
+    };
+    // The stress row's left is the assessed living itself (duality above), so after spending
+    // it reads override − 500 000: a cent above the line passes, a cent below does not.
+    const above = homeBuying(ctx, { ...body, livingExpensesMonthlyCents: 500_001 });
+    expect(above.stress!.leftAfterSpendingMonthlyCents).toBe(1);
+    expect(above.stress!.survivesRateJump).toBe(true);
+    expect(clears(above.hero!.borrowCents, "9.5", 1_027_499)).toBe(true);
+    expect(clears(above.hero!.borrowCents, "9.5", 1_027_498)).toBe(false);
+    const below = homeBuying(ctx, { ...body, livingExpensesMonthlyCents: 499_999 });
+    expect(below.stress!.leftAfterSpendingMonthlyCents).toBe(-1);
+    expect(below.stress!.survivesRateJump).toBe(false);
+  });
+
+  it("keeps stress rows at zero and never a pass on the empty planner", () => {
+    const { ctx, uow } = seeded();
+    uow.state.payAnchors.length = 0;
+    uow.state.settings = { ...uow.state.settings, householdPayAnchorPersonId: null };
+    const plan = homeBuying(ctx, {
+      scenarios: [{ name: "B", annualRatePercent: "6.5", termYears: 30 }],
+    });
+    expect(plan.status).toBe("empty");
+    // The 15.4 rows' convention: with no take-home there is nothing to leave — and with no
+    // spending figure the check has nothing to subtract, so it is never a pass.
+    expect(plan.stress!.rows).toEqual([
+      { annualRatePercent: "6.5", leftMonthlyCents: 0, isStress: false },
+      { annualRatePercent: "9.5", leftMonthlyCents: 0, isStress: true },
+    ]);
+    expect(plan.stress!.survivesRateJump).toBe(false);
+    expect(plan.stress!.leftAfterSpendingMonthlyCents).toBeNull();
+  });
+
   it("carries no scenarios key when the request sends none", () => {
     const { ctx } = seeded();
     const plan = homeBuying(ctx, {});
     expect("scenarios" in plan).toBe(false);
     expect(JSON.stringify(plan)).not.toContain("scenarios");
+    // The stress view gates on the same array (story HB-6): no request, no key, same bytes.
+    expect("stress" in plan).toBe(false);
+    expect(JSON.stringify(plan)).not.toContain("stress");
   });
 
   it("carries the rate variability on the row and computes nothing from it", () => {

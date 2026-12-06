@@ -1,7 +1,8 @@
-// Stories 15.1 + 15.3 (+ HB-8 scenarios) end to end: the lender-style hero settles from the
-// seeded shared data, a typed fortnightly income recomputes it, an assumption chip moves it,
-// the scenario cards sit side by side answering the API's rows, and both partners' plan
-// response bodies are byte-identical. Nothing hard-codes the seed: every figure is read from
+// Stories 15.1 + 15.3 (+ HB-8 scenarios, + HB-6 stress card) end to end: the lender-style
+// hero settles from the seeded shared data, a typed fortnightly income recomputes it, an
+// assumption chip moves it, the scenario cards sit side by side answering the API's rows, the
+// rate-stress bars answer the API's stress view, and both partners' plan response bodies are
+// byte-identical. Nothing hard-codes the seed: every figure is read from
 // POST /api/planning/home-buying and compared with what the page renders; only the income,
 // chip value and scenario rate the test itself types are pinned.
 import type { Page } from "@playwright/test";
@@ -20,7 +21,11 @@ const WHOLE = new Intl.NumberFormat("en-AU", {
 interface HomeBuyingBody {
   status: string;
   hero: { borrowCents: number; placeUpToCents: number } | null;
-  lender: { borrowCents: number; simpleBorrowCents: number } | null;
+  lender: {
+    borrowCents: number;
+    simpleBorrowCents: number;
+    assessmentRatePercent: string;
+  } | null;
   inputs: { annualRatePercent: string; termYears: number };
   scenarios?: {
     name: string;
@@ -28,6 +33,13 @@ interface HomeBuyingBody {
     repaymentMonthlyCents: number;
     leftForActualLifeFortnightlyCents: number;
   }[];
+  stress?: {
+    stressAnnualRatePercent: string;
+    bufferPercentagePoints: string;
+    survivesRateJump: boolean;
+    leftAfterSpendingMonthlyCents: number | null;
+    rows: { annualRatePercent: string; leftMonthlyCents: number; isStress: boolean }[];
+  };
 }
 
 async function plan(page: Page, body: Record<string, unknown> = {}): Promise<HomeBuyingBody> {
@@ -198,4 +210,48 @@ test("scenario cards sit side by side and answer the API rows", async ({ page })
     body.scenarios![0]!.repaymentMonthlyCents,
   );
   await expect(heroBorrow(page)).toHaveText(WHOLE.format(body.hero!.borrowCents / 100));
+});
+
+test("the stress card answers the API rows and hatches the test-rate bar", async ({ page }) => {
+  await signInWithPassword(page, loadAccount());
+  await page.goto("/planning/home-buying");
+  await expect(page.getByTestId("stress-card")).toBeVisible();
+
+  // The body the page sends once its one seeded card lands — today's rate, nothing pinned.
+  const opening = await plan(page);
+  const seedRate = opening.inputs.annualRatePercent;
+  const term = opening.inputs.termYears;
+  const body = await plan(page, {
+    annualRatePercent: seedRate,
+    termYears: term,
+    scenarios: [{ name: "Today\u2019s rate", annualRatePercent: seedRate, termYears: term }],
+  });
+  expect(body.stress).toBeDefined();
+  const stress = body.stress!;
+  // The hatched row is the plan rate plus the buffer chip — the lender card's "tests at"
+  // figure, checked where both come from: the API's own strings.
+  expect(stress.stressAnnualRatePercent).toBe(body.lender!.assessmentRatePercent);
+  // One scenario bar plus the stress row; the selected row is bold, the stress row hatched.
+  expect(stress.rows.length).toBe(2);
+  await expect(page.getByTestId("stress-row-0")).toHaveClass(/font-semibold/);
+  await expect(page.getByTestId("stress-row-1").locator("i")).toHaveClass(
+    /repeating-linear-gradient/,
+  );
+  for (const [i, row] of stress.rows.entries()) {
+    const bar = page.getByTestId(`stress-row-${String(i)}`);
+    await expect(bar).toContainText(`\u00b7 ${row.annualRatePercent}%`);
+    await expect(bar).toContainText(WHOLE.format(row.leftMonthlyCents / 100));
+  }
+  await expect(page.getByTestId("stress-row-1")).toContainText(
+    `+${stress.bufferPercentagePoints}% \u00b7 ${stress.stressAnnualRatePercent}%`,
+  );
+  // The check follows the API's verdict: the pass chip names the buffer and the test rate,
+  // a plain warning stands where the plan does not survive.
+  if (stress.survivesRateJump) {
+    await expect(page.getByTestId("stress-pass")).toContainText(
+      `Survives a ${stress.bufferPercentagePoints}% rate jump (${stress.stressAnnualRatePercent}%)`,
+    );
+  } else {
+    await expect(page.getByTestId("stress-warning")).toBeVisible();
+  }
 });
