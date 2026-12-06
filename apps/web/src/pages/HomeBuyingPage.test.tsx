@@ -39,6 +39,7 @@ const plan = (over: Partial<HomeBuyingPlan> = {}): HomeBuyingPlan => ({
     homeCostsMonthlyCents: 0,
     termYears: 30,
     annualRatePercent: "6.5",
+    todayAnnualRatePercent: "6.5",
     tags: {
       takeHome: "fromPangolin",
       usualSpending: "fromPangolin",
@@ -84,6 +85,54 @@ const plan = (over: Partial<HomeBuyingPlan> = {}): HomeBuyingPlan => ({
   nextPayDate: "2026-07-15",
   ...over,
 });
+
+// ———— Scenario helpers (story HB-8 entry 4) ————
+
+const TODAY = "Today\u2019s rate";
+
+/** One card's wire entry, as the page sends it. */
+const card = (
+  name: string,
+  annualRatePercent: string,
+  termYears = 30,
+  extra: Record<string, unknown> = {},
+) => ({ name, annualRatePercent, termYears, ...extra });
+
+/** The body once the seed has landed: the one card drives the top-level rate and term. */
+const seedBody = (over: Record<string, unknown> = {}) => ({
+  annualRatePercent: "6.5",
+  termYears: 30,
+  scenarios: [card(TODAY, "6.5")],
+  ...over,
+});
+
+/** The body of the most recent ask. */
+const lastBody = () => vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0];
+
+/**
+ * A mock server for the scenarios: rows in request order, and the hero's figure driven by the
+ * top-level rate — repayments rate×$1,000, left rate×$100 — so selecting a card visibly moves
+ * the page. `todayAnnualRatePercent` stays 6.5: the shared reading never follows typing.
+ */
+function mockServer(): void {
+  vi.mocked(api.fetchHomeBuying).mockImplementation(async (overrides) => {
+    const rate = overrides.annualRatePercent ?? "6.5";
+    const term = overrides.termYears ?? 30;
+    const rows = overrides.scenarios?.map((s) => ({
+      name: s.name,
+      annualRatePercent: s.annualRatePercent,
+      termYears: s.termYears,
+      rateVariabilityPercent: s.rateVariabilityPercent ?? null,
+      repaymentMonthlyCents: Math.round(Number(s.annualRatePercent) * 100_000),
+      leftForActualLifeFortnightlyCents: Math.round(Number(s.annualRatePercent) * 10_000),
+    }));
+    return plan({
+      inputs: { ...plan().inputs, annualRatePercent: rate, termYears: term },
+      hero: { ...plan().hero!, borrowCents: Math.round(Number(rate) * 10_000_000) },
+      ...(rows === undefined ? {} : { scenarios: rows }),
+    });
+  });
+}
 
 function renderPage() {
   const root = createRootRoute();
@@ -142,23 +191,32 @@ describe("HomeBuyingPage", () => {
     renderPage();
     await screen.findByTestId("hero-borrow");
     expect(api.fetchHomeBuying).toHaveBeenCalledWith({});
+    // The seed lands once the first plan does: the card's rate/term now ride the top level.
+    await vi.waitFor(() => expect(lastBody()).toEqual(seedBody()));
     await userEvent.type(screen.getByTestId("rate-input"), "7");
     await vi.waitFor(() =>
-      expect(api.fetchHomeBuying).toHaveBeenCalledWith({ annualRatePercent: "6.57" }),
+      expect(lastBody()).toEqual(
+        seedBody({ annualRatePercent: "6.57", scenarios: [card(TODAY, "6.57")] }),
+      ),
     );
     await userEvent.clear(screen.getByTestId("rate-input"));
     await userEvent.type(screen.getByTestId("rate-input"), "7.5");
     await vi.waitFor(() =>
-      expect(api.fetchHomeBuying).toHaveBeenCalledWith({ annualRatePercent: "7.5" }),
+      expect(lastBody()).toEqual(
+        seedBody({ annualRatePercent: "7.5", scenarios: [card(TODAY, "7.5")] }),
+      ),
     );
   });
 
   it("keeps the last figures when a recalc fails", async () => {
     vi.mocked(api.fetchHomeBuying)
       .mockResolvedValueOnce(plan())
+      .mockResolvedValueOnce(plan())
       .mockRejectedValueOnce(new Error("boom"));
     renderPage();
     await screen.findByTestId("hero-borrow");
+    // Let the seed ask settle first: the typed rate is the one that refuses.
+    await vi.waitFor(() => expect(api.fetchHomeBuying).toHaveBeenCalledTimes(2));
     await userEvent.clear(screen.getByTestId("rate-input"));
     await userEvent.type(screen.getByTestId("rate-input"), "8");
     await vi.waitFor(() => expect(screen.queryByTestId("recalc-error")).not.toBeNull());
@@ -237,7 +295,9 @@ describe("HomeBuyingPage", () => {
     await userEvent.clear(screen.getByTestId("rate-input"));
     await userEvent.type(screen.getByTestId("rate-input"), "12.5");
     await vi.waitFor(() =>
-      expect(api.fetchHomeBuying).toHaveBeenCalledWith({ annualRatePercent: "12.5" }),
+      expect(lastBody()).toEqual(
+        seedBody({ annualRatePercent: "12.5", scenarios: [card(TODAY, "12.5")] }),
+      ),
     );
   });
 
@@ -321,6 +381,7 @@ describe("HomeBuyingPage", () => {
     vi.mocked(api.fetchHomeBuying).mockResolvedValue(plan());
     renderPage();
     await screen.findByTestId("lender-card");
+    await vi.waitFor(() => expect(lastBody()).toEqual(seedBody()));
     // Open the living chip and click away without touching the pre-filled dollars.
     await userEvent.click(
       screen.getByRole("button", {
@@ -329,8 +390,8 @@ describe("HomeBuyingPage", () => {
     );
     await userEvent.click(screen.getByRole("button", { name: "Rent counted at: 80%. Edit" }));
     await userEvent.keyboard("{Escape}");
-    // Nothing was edited: no override went out, and the chip stays unmarked.
-    expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({});
+    // Nothing was edited: no override went out beyond the seed, and the chip stays unmarked.
+    expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual(seedBody());
     expect(screen.queryByRole("img", { name: "changed" })).toBeNull();
     expect(screen.queryByTestId("lender-reset-all")).toBeNull();
   });
@@ -368,16 +429,16 @@ describe("HomeBuyingPage", () => {
     await userEvent.type(input, "0");
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() =>
-      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({
-        bufferPercentagePoints: "0",
-      }),
+      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual(
+        seedBody({ bufferPercentagePoints: "0" }),
+      ),
     );
     // The changed dot and the per-chip reset appear; "Reset all" joins them.
     await screen.findByRole("img", { name: "changed" });
     expect(screen.getByTestId("lender-reset-all")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Reset assessment buffer" }));
     await vi.waitFor(() =>
-      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({}),
+      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual(seedBody()),
     );
     expect(screen.queryByRole("img", { name: "changed" })).toBeNull();
   });
@@ -386,6 +447,7 @@ describe("HomeBuyingPage", () => {
     vi.mocked(api.fetchHomeBuying).mockResolvedValue(plan());
     renderPage();
     await screen.findByTestId("lender-card");
+    await vi.waitFor(() => expect(lastBody()).toEqual(seedBody()));
     await userEvent.click(screen.getByRole("button", { name: "Debt-to-income cap: 6×. Edit" }));
     const input = screen.getByTestId("chip-input-debt-to-income-cap") as HTMLInputElement;
     await userEvent.clear(input);
@@ -394,7 +456,7 @@ describe("HomeBuyingPage", () => {
     // Out of bounds: nothing posted, the editor stays open and marked.
     expect(input.isConnected).toBe(true);
     expect(input.getAttribute("aria-invalid")).toBe("true");
-    expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({});
+    expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual(seedBody());
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByTestId("chip-input-debt-to-income-cap")).toBeNull();
     // And a valid decimal commits verbatim — the server adds, no float shimmer here.
@@ -403,7 +465,9 @@ describe("HomeBuyingPage", () => {
     await userEvent.type(screen.getByTestId("chip-input-debt-to-income-cap"), "5.5");
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() =>
-      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({ dtiMultiple: "5.5" }),
+      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual(
+        seedBody({ dtiMultiple: "5.5" }),
+      ),
     );
   });
 
@@ -424,14 +488,16 @@ describe("HomeBuyingPage", () => {
     await userEvent.type(screen.getByTestId("chip-input-living-expenses"), "1,400");
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() =>
-      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({
-        rentIncludedPercent: "50",
-        livingExpensesMonthlyCents: 140_000,
-      }),
+      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual(
+        seedBody({
+          rentIncludedPercent: "50",
+          livingExpensesMonthlyCents: 140_000,
+        }),
+      ),
     );
     await userEvent.click(screen.getByTestId("lender-reset-all"));
     await vi.waitFor(() =>
-      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({}),
+      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual(seedBody()),
     );
   });
 
@@ -469,16 +535,295 @@ describe("HomeBuyingPage", () => {
     await userEvent.type(screen.getByTestId("chip-input-card-limits"), "0");
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() =>
-      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({
-        cardRatePercentPerMonth: "0",
-      }),
+      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual(
+        seedBody({ cardRatePercentPerMonth: "0" }),
+      ),
     );
     await userEvent.type(screen.getByTestId("rate-input"), "7");
     await vi.waitFor(() =>
-      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual({
-        annualRatePercent: "6.57",
-        cardRatePercentPerMonth: "0",
-      }),
+      expect(vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0]).toEqual(
+        seedBody({
+          annualRatePercent: "6.57",
+          cardRatePercentPerMonth: "0",
+          scenarios: [card(TODAY, "6.57")],
+        }),
+      ),
     );
+  });
+
+  // ————— Scenarios A, B, C (story HB-8 entry 4) —————
+
+  it("seeds one card named for today from the first plan's applied rate and term", async () => {
+    mockServer();
+    renderPage();
+    await screen.findByTestId("scenarios-card");
+    expect(screen.getAllByTestId(/^scenario-card-/)).toHaveLength(1);
+    // Rows land with the scenarios ask; wait for the echo before reading the card.
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("scenario-card-0").textContent).toContain("6.5%"),
+    );
+    const card0 = screen.getByTestId("scenario-card-0");
+    expect(card0.textContent).toContain("Today\u2019s rate");
+    expect(card0.textContent).toContain("$6,500 / mo");
+    expect(card0.textContent).toContain("$650 / fn");
+    expect(card0.textContent).toContain("30 years");
+    expect(card0.textContent).toContain("Drives the number above");
+    expect(screen.getByTestId("scenario-select-0").getAttribute("aria-pressed")).toBe("true");
+    // One card: nothing to remove; the add tile is alive and no "Three at most" yet.
+    expect(screen.queryByTestId("scenario-remove-0")).toBeNull();
+    expect((screen.getByTestId("scenario-add") as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByTestId("scenarios-card").textContent).not.toContain("Three at most");
+    // The seed sent the card up top-level, once — rows land and the hero is untouched.
+    await vi.waitFor(() => expect(lastBody()).toEqual(seedBody()));
+  });
+
+  it("adds duplicates named by position up to three, then locks the tile", async () => {
+    mockServer();
+    renderPage();
+    await screen.findByTestId("scenarios-card");
+    await userEvent.click(screen.getByTestId("scenario-add"));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("scenario-card-1").textContent).toContain("6.5%"),
+    );
+    // B duplicates the selected card's inputs — the same applied rate on its row — and takes
+    // the selection, so the hero does not flinch.
+    const card1 = screen.getByTestId("scenario-card-1");
+    expect(card1.textContent).toContain("B");
+    expect(screen.getByTestId("scenario-select-1").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("hero-borrow").textContent).toBe("$650,000");
+    await userEvent.click(screen.getByTestId("scenario-add"));
+    await vi.waitFor(() => expect(screen.getAllByTestId(/^scenario-card-/)).toHaveLength(3));
+    expect(screen.getByTestId("scenario-card-2").textContent).toContain("C");
+    // Three at most: the tile is dashed-disabled and captions itself; a fourth is impossible.
+    const add = screen.getByTestId("scenario-add") as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    expect(screen.getByTestId("scenarios-card").textContent).toContain("Three at most");
+    await userEvent.click(add);
+    expect(screen.getAllByTestId(/^scenario-card-/)).toHaveLength(3);
+    await vi.waitFor(() =>
+      expect(lastBody()).toEqual(
+        seedBody({ scenarios: [card(TODAY, "6.5"), card("B", "6.5"), card("C", "6.5")] }),
+      ),
+    );
+  });
+
+  it("moves the hero, the rate field and the term input with the selected card", async () => {
+    mockServer();
+    renderPage();
+    await screen.findByTestId("scenarios-card");
+    await userEvent.click(screen.getByTestId("scenario-add"));
+    await vi.waitFor(() => expect(screen.getAllByTestId(/^scenario-card-/)).toHaveLength(2));
+    // Push the selected B to 8 % and 25 years — its row follows the applied figures.
+    await userEvent.clear(screen.getByTestId("rate-input"));
+    await userEvent.type(screen.getByTestId("rate-input"), "8");
+    await vi.waitFor(() => expect(screen.getByTestId("hero-borrow").textContent).toBe("$800,000"));
+    await userEvent.clear(screen.getByTestId("term-years-input"));
+    await userEvent.type(screen.getByTestId("term-years-input"), "25");
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("scenario-caption-1").textContent).toContain("25 years"),
+    );
+    expect(screen.getByTestId("scenario-card-1").textContent).toContain("8%");
+    // The quick rates follow the selection too: 8 % matches no pill, and the slider sits at 8.
+    for (const pill of screen.getAllByTestId(/^rate-pill-/)) {
+      expect(pill.getAttribute("aria-pressed")).toBe("false");
+    }
+    expect((screen.getByTestId("rate-slider") as HTMLInputElement).value).toBe("8");
+    // Back to A: the hero, the rate field, the term input and the driver line all follow it.
+    await userEvent.click(screen.getByTestId("scenario-select-0"));
+    await vi.waitFor(() => expect(screen.getByTestId("hero-borrow").textContent).toBe("$650,000"));
+    expect((screen.getByTestId("rate-input") as HTMLInputElement).value).toBe("6.5");
+    expect((screen.getByTestId("term-years-input") as HTMLInputElement).value).toBe("30");
+    // A's 6.5 % lights its pill again and parks the slider back on today's rate.
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("rate-pill-6.5").getAttribute("aria-pressed")).toBe("true"),
+    );
+    expect((screen.getByTestId("rate-slider") as HTMLInputElement).value).toBe("6.5");
+    expect(screen.getByTestId("scenario-card-0").textContent).toContain("Drives the number above");
+    expect(screen.getByTestId("scenario-card-1").textContent).not.toContain(
+      "Drives the number above",
+    );
+    // B kept its own figures across the detour.
+    expect(screen.getByTestId("scenario-card-1").textContent).toContain("8%");
+    expect(screen.getByTestId("scenario-caption-1").textContent).toContain("25 years");
+  });
+
+  it("offers quick-rate pills around today's shared rate", async () => {
+    mockServer();
+    renderPage();
+    await screen.findByTestId("quick-rates");
+    const pills = screen.getAllByTestId(/^rate-pill-/);
+    expect(pills.map((p) => p.textContent)).toEqual(["6%", "6.5%today", "7%", "7.5%"]);
+    // The pill equal to today carries the tag; the applied rate's pill sits "on".
+    expect(screen.getByTestId("rate-pill-6.5").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("rate-pill-7.5").getAttribute("aria-pressed")).toBe("false");
+    // Clicking a pill sets the selected card's rate — the hero, the field and the pill follow,
+    // while the pills keep centring on today (the tag never moves off 6.5).
+    await userEvent.click(screen.getByTestId("rate-pill-7.5"));
+    await vi.waitFor(() =>
+      expect(lastBody()).toEqual(
+        seedBody({ annualRatePercent: "7.5", scenarios: [card(TODAY, "7.5")] }),
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("rate-pill-7.5").getAttribute("aria-pressed")).toBe("true"),
+    );
+    expect((screen.getByTestId("rate-input") as HTMLInputElement).value).toBe("7.5");
+    expect(screen.getByTestId("hero-borrow").textContent).toBe("$750,000");
+    expect(screen.getByTestId("rate-pill-6.5").textContent).toContain("today");
+  });
+
+  it("types a ± swing into the caption — carried, shown and inert", async () => {
+    mockServer();
+    renderPage();
+    await screen.findByTestId("scenarios-card");
+    expect(screen.getByTestId("scenario-caption-0").textContent).not.toContain("rate swing");
+    await userEvent.click(screen.getByTestId("scenario-swing-0"));
+    const input = screen.getByTestId("chip-input-rate-variability") as HTMLInputElement;
+    await userEvent.type(input, "1");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("scenario-caption-0").textContent).toContain("±1% rate swing"),
+    );
+    await vi.waitFor(() =>
+      expect(lastBody()).toEqual(
+        seedBody({ scenarios: [card(TODAY, "6.5", 30, { rateVariabilityPercent: "1" })] }),
+      ),
+    );
+    // Inert: the mock's hero answers the rate alone, and the rate did not move. Wait for the
+    // swing ask's own response to land before reading the figures off it.
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("hero-borrow").textContent).toBe("$650,000");
+      expect(screen.getByTestId("scenario-card-0").textContent).toContain("$6,500 / mo");
+    });
+  });
+
+  it("renames a card inline — Escape cancels, Enter commits", async () => {
+    mockServer();
+    renderPage();
+    await screen.findByTestId("scenarios-card");
+    await vi.waitFor(() => expect(lastBody()).toEqual(seedBody()));
+    await userEvent.click(screen.getByTestId("scenario-rename-0"));
+    const input = screen.getByTestId("chip-input-scenario-name") as HTMLInputElement;
+    expect(input.value).toBe("Today\u2019s rate");
+    // Escape is not an edit: the name stays and no fresh shape goes out.
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByTestId("chip-input-scenario-name")).toBeNull();
+    expect(lastBody()).toEqual(seedBody());
+    // A real rename commits on Enter — on the wire and on the card.
+    await userEvent.click(screen.getByTestId("scenario-rename-0"));
+    await userEvent.clear(screen.getByTestId("chip-input-scenario-name"));
+    await userEvent.type(screen.getByTestId("chip-input-scenario-name"), "Our street");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(lastBody()).toEqual(seedBody({ scenarios: [card("Our street", "6.5")] })),
+    );
+    expect(screen.getByTestId("scenario-card-0").textContent).toContain("Our street");
+  });
+
+  it("removes a card with an Undo that restores its index and the selection", async () => {
+    mockServer();
+    renderPage();
+    await screen.findByTestId("scenarios-card");
+    await userEvent.click(screen.getByTestId("scenario-add"));
+    await vi.waitFor(() => expect(screen.getAllByTestId(/^scenario-card-/)).toHaveLength(2));
+    // B is selected; removing it hands the number to its neighbour A.
+    await userEvent.click(screen.getByTestId("scenario-remove-1"));
+    await screen.findByTestId("undo-toast");
+    expect(screen.getAllByTestId(/^scenario-card-/)).toHaveLength(1);
+    expect(screen.getByTestId("scenario-select-0").getAttribute("aria-pressed")).toBe("true");
+    await vi.waitFor(() => expect(lastBody()).toEqual(seedBody()));
+    // One card left: its remove hides, per the plan's minimum of one.
+    expect(screen.queryByTestId("scenario-remove-0")).toBeNull();
+    // Undo returns B at its original index with the selection restored.
+    await userEvent.click(screen.getByTestId("undo-removal"));
+    await vi.waitFor(() => expect(screen.getAllByTestId(/^scenario-card-/)).toHaveLength(2));
+    expect(screen.queryByTestId("undo-toast")).toBeNull();
+    expect(screen.getByTestId("scenario-card-1").textContent).toContain("B");
+    expect(screen.getByTestId("scenario-select-1").getAttribute("aria-pressed")).toBe("true");
+    await vi.waitFor(() =>
+      expect(lastBody()).toEqual(seedBody({ scenarios: [card(TODAY, "6.5"), card("B", "6.5")] })),
+    );
+  });
+
+  it("keeps the selection when a card that is not selected is removed", async () => {
+    mockServer();
+    renderPage();
+    await screen.findByTestId("scenarios-card");
+    await userEvent.click(screen.getByTestId("scenario-add"));
+    await vi.waitFor(() => expect(screen.getAllByTestId(/^scenario-card-/)).toHaveLength(2));
+    await userEvent.click(screen.getByTestId("scenario-add"));
+    await vi.waitFor(() => expect(screen.getAllByTestId(/^scenario-card-/)).toHaveLength(3));
+    // C is selected and pushed to 8 %; A and B stay on today's 6.5.
+    await userEvent.clear(screen.getByTestId("rate-input"));
+    await userEvent.type(screen.getByTestId("rate-input"), "8");
+    await vi.waitFor(() => expect(screen.getByTestId("hero-borrow").textContent).toBe("$800,000"));
+    // Remove A — not selected: the hero, the field and the selection must not budge to B's rate.
+    await userEvent.click(screen.getByTestId("scenario-remove-0"));
+    await vi.waitFor(() => expect(screen.getAllByTestId(/^scenario-card-/)).toHaveLength(2));
+    expect(screen.getByTestId("scenario-select-1").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("scenario-card-1").textContent).toContain("C");
+    expect(screen.getByTestId("hero-borrow").textContent).toBe("$800,000");
+    expect((screen.getByTestId("rate-input") as HTMLInputElement).value).toBe("8");
+    await vi.waitFor(() =>
+      expect(lastBody()).toEqual(
+        seedBody({ annualRatePercent: "8", scenarios: [card("B", "6.5"), card("C", "8")] }),
+      ),
+    );
+  });
+
+  it("dismisses the Undo without moving the selection when there is no room", async () => {
+    mockServer();
+    renderPage();
+    await screen.findByTestId("scenarios-card");
+    await userEvent.click(screen.getByTestId("scenario-add"));
+    await vi.waitFor(() => expect(screen.getAllByTestId(/^scenario-card-/)).toHaveLength(2));
+    await userEvent.click(screen.getByTestId("scenario-add"));
+    await vi.waitFor(() => expect(screen.getAllByTestId(/^scenario-card-/)).toHaveLength(3));
+    // Remove the selected C (its neighbour B takes over), then fresh-add a card back to three.
+    await userEvent.click(screen.getByTestId("scenario-remove-2"));
+    await screen.findByTestId("undo-toast");
+    await userEvent.click(screen.getByTestId("scenario-add"));
+    await vi.waitFor(() => expect(screen.getAllByTestId(/^scenario-card-/)).toHaveLength(3));
+    // Undo finds no room: the toast dismisses, no card appears, and the selection stays on the
+    // new one — no disc dangling over a card that was never restored, so the editors live on.
+    await userEvent.click(screen.getByTestId("undo-removal"));
+    expect(screen.queryByTestId("undo-toast")).toBeNull();
+    expect(screen.getAllByTestId(/^scenario-card-/)).toHaveLength(3);
+    expect(screen.getByTestId("scenario-select-2").getAttribute("aria-pressed")).toBe("true");
+    // The rate field still drives the selected card.
+    await userEvent.clear(screen.getByTestId("rate-input"));
+    await userEvent.type(screen.getByTestId("rate-input"), "7.5");
+    await vi.waitFor(() => expect(screen.getByTestId("hero-borrow").textContent).toBe("$750,000"));
+    await vi.waitFor(() =>
+      expect(lastBody()).toEqual(
+        seedBody({
+          annualRatePercent: "7.5",
+          scenarios: [card(TODAY, "6.5"), card("B", "6.5"), card("C", "7.5")],
+        }),
+      ),
+    );
+  });
+
+  it("takes any parseable zero as clearing the swing", async () => {
+    mockServer();
+    renderPage();
+    await screen.findByTestId("scenarios-card");
+    // A swing first, so there is something to clear.
+    await userEvent.click(screen.getByTestId("scenario-swing-0"));
+    await userEvent.type(screen.getByTestId("chip-input-rate-variability"), "1");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("scenario-caption-0").textContent).toContain("±1% rate swing"),
+    );
+    // "0.0" is a zero like any other: it clears the swing, it is not refused as junk.
+    await userEvent.click(screen.getByTestId("scenario-swing-0"));
+    await userEvent.clear(screen.getByTestId("chip-input-rate-variability"));
+    await userEvent.type(screen.getByTestId("chip-input-rate-variability"), "0.0");
+    await userEvent.keyboard("{Enter}");
+    expect(screen.queryByTestId("chip-input-rate-variability")).toBeNull();
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("scenario-caption-0").textContent).not.toContain("rate swing"),
+    );
+    await vi.waitFor(() => expect(lastBody()).toEqual(seedBody()));
   });
 });

@@ -365,7 +365,9 @@ export const MANIFEST: readonly ManifestEntry[] = [
   // Stories 15.1 + 15.3: the lender-style borrowing hero, compute-only (HB-11) and shared-scope
   // only (AD-28) — every read is the both-partners intersection, so A and B get byte-identical
   // plans. Nothing is stored; the body carries optional typed overrides of already-derived
-  // inputs plus the five assumption-chip overrides (each at its default here).
+  // inputs, the five assumption-chip overrides (each at its default here), and the scenario
+  // rows (story HB-8 entry 4): the selected scenario's rate and term duplicate the top-level
+  // fields, and a card's `rateVariabilityPercent` moves no figure — all shared reads still.
   {
     kind: "person",
     method: "POST",
@@ -374,11 +376,16 @@ export const MANIFEST: readonly ManifestEntry[] = [
     params: {},
     body: () => ({
       annualRatePercent: "6.09",
+      termYears: 30,
       bufferPercentagePoints: "3",
       livingExpensesMonthlyCents: 1_400_000,
       rentIncludedPercent: "80",
       cardRatePercentPerMonth: "3.8",
       dtiMultiple: "6",
+      scenarios: [
+        { name: "A", annualRatePercent: "6.09", termYears: 30 },
+        { name: "B", annualRatePercent: "6.59", termYears: 30, rateVariabilityPercent: "1" },
+      ],
     }),
   },
   read("/api/ledger/transactions"),

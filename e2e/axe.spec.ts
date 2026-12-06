@@ -1034,6 +1034,10 @@ test.describe("WCAG 1.4.10 320 px reflow audit", () => {
         // wait for the settled borrow number, then audit what the shopper actually reads.
         if (path === "/planning/home-buying") {
           await expect(page.getByTestId("hero-borrow")).toBeVisible();
+          // The scenario cards arrive later than the hero: they seed off the first plan and
+          // render with the second debounced ask. Wait them in so the overflow read below and
+          // the axe audit both see them.
+          await expect(page.getByTestId("scenarios-card")).toBeVisible();
         }
 
         const overflow = await page.evaluate(() => ({

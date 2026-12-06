@@ -40,6 +40,24 @@ function boundedPercent(min: string, max: string) {
   );
 }
 
+/**
+ * One named scenario (story HB-8 entry 4): the rate, term and variability a card holds. The
+ * rate is bounded to 0–100 % — the plan's matrix makes a "101" % a refusal, not a figure; the
+ * variability is the epic decision of 2026-12-02's typed field beside the rate, 0–10 pp.
+ */
+const homeBuyingScenarioInput = z
+  .object({
+    /** The card's name, 1–40 characters. */
+    name: z.string().trim().min(1, { message: "Enter the scenario name" }).max(40),
+    /** Annual rate as a decimal-string percent, 0–100. */
+    annualRatePercent: boundedPercent("0", "100"),
+    /** Loan term in whole years — the same bounds as the top-level field. */
+    termYears: z.int().min(1).max(50),
+    /** Rate variability in percentage points, 0–10 — carried and echoed, inert this entry. */
+    rateVariabilityPercent: boundedPercent("0", "10").optional(),
+  })
+  .strict();
+
 export const homeBuyingInput = z
   .object({
     /** Typed take-home in cents a fortnight — the cadence the field shows. */
@@ -69,6 +87,9 @@ export const homeBuyingInput = z
     cardRatePercentPerMonth: boundedPercent("0", "10").optional(),
     /** Debt-to-income ceiling, 1–15 ×. */
     dtiMultiple: boundedPercent("1", "15").optional(),
+    // The named scenarios (story HB-8 entry 4): additive — they drive only the response rows;
+    // the hero still rides the selected scenario's top-level `annualRatePercent`/`termYears`.
+    scenarios: z.array(homeBuyingScenarioInput).min(1).max(3).optional(),
   })
   .strict();
 export type HomeBuyingInput = z.input<typeof homeBuyingInput>;
@@ -85,6 +106,11 @@ export interface HomeBuyingInputsView {
   readonly homeCostsMonthlyCents: number;
   readonly termYears: number;
   readonly annualRatePercent: string;
+  /**
+   * The shared "today" rate with the fallback applied — never the typed override, so the
+   * hero's quick-rate pills keep centring on today while a typed rate drives the hero.
+   */
+  readonly todayAnnualRatePercent: string;
   readonly tags: {
     /** Null beside a null figure: nothing was measured and nothing was typed. */
     readonly takeHome: HomeBuyingSource | null;
@@ -130,6 +156,23 @@ export interface HomeBuyingCalculator {
   readonly repaymentFortnightlyCents: number;
 }
 
+/**
+ * One scenario row (story HB-8 entry 4): the hero's own maths re-run at that scenario's rate
+ * and term — the lender-style borrow there, the repayment it costs, and what is left for
+ * actual life. `rateVariabilityPercent` is carried and echoed; it moves no figure this entry.
+ */
+export interface ScenarioRow {
+  readonly name: string;
+  readonly annualRatePercent: string;
+  readonly termYears: number;
+  /** `null` when the scenario carries none; the card hides the caption slice then. */
+  readonly rateVariabilityPercent: string | null;
+  /** What the scenario's own borrow costs a month at its rate — the card's "$X / mo". */
+  readonly repaymentMonthlyCents: number;
+  /** Take-home − repayment − home costs, fortnightly — the card's "$Y / fn" (HB-4). */
+  readonly leftForActualLifeFortnightlyCents: number;
+}
+
 export interface HomeBuyingPlan {
   /** `YYYY-MM-DD`: today by the clock. */
   readonly asOf: string;
@@ -146,6 +189,11 @@ export interface HomeBuyingPlan {
   readonly calculator: HomeBuyingCalculator;
   /** The household pay calendar's next pay date (`YYYY-MM-DD`); null with no shared anchor. */
   readonly nextPayDate: string | null;
+  /**
+   * One row per requested scenario, in request order (story HB-8 entry 4). The key is absent
+   * when the request carried no `scenarios` — the 15.1/15.3 response stays byte-identical.
+   */
+  readonly scenarios?: readonly ScenarioRow[];
 }
 
 /** The monthly figure from shared pay anchors: each net annualised (fortnightly ×26, monthly
@@ -429,6 +477,59 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
     startDate: today,
   }).repaymentMonthlyCents;
 
+  // The scenario rows (story HB-8 entry 4, HB-8 "up to three named scenarios side by side"):
+  // each card re-runs the hero's own maths at its rate and term — the lender walk (the shared
+  // reads, the chips' buffer and DTI cap included) hands the borrow, `repaymentFor` its cost,
+  // and left-for-actual-life is the same subtraction as the hero's. The selected scenario
+  // duplicates its rate/term top-level, so its row equals the hero — asserted in the tests.
+  // `rateVariabilityPercent` rides the row untouched and moves nothing, the 15.3 rent chip's
+  // trick. No request array, no response key; the empty planner has nothing to assess, so its
+  // rows cost and leave nothing.
+  let scenarioRows: ScenarioRow[] | undefined;
+  if (parsed.scenarios !== undefined) {
+    scenarioRows = parsed.scenarios.map((scenario) => {
+      const scenarioTermMonths = scenario.termYears * 12;
+      const scenarioBorrowCents =
+        takeHomeMonthlyCents === null
+          ? 0
+          : serviceability({
+              takeHomeMonthlyCents,
+              usualSpendingMonthlyCents: usualSpendingMonthlyCents ?? 0,
+              hemAnnualCents: reads.hemAnnualCents,
+              sharedCardLimitsCents: reads.sharedCardLimitsCents,
+              // Shared rent is entry 6's story — 0 here, exactly as in the hero call.
+              sharedRentMonthlyCents: 0,
+              annualGrossIncomeCents: annualGrossIncomeCents(reads.anchors),
+              annualRatePercent: scenario.annualRatePercent,
+              termMonths: scenarioTermMonths,
+              startDate: today,
+              bufferPercentagePoints: parsed.bufferPercentagePoints,
+              livingExpensesMonthlyCents: parsed.livingExpensesMonthlyCents,
+              rentIncludedPercent: parsed.rentIncludedPercent,
+              cardRatePercentPerMonth: parsed.cardRatePercentPerMonth,
+              dtiMultiple: parsed.dtiMultiple,
+            }).borrowCents;
+      const scenarioRepaymentMonthlyCents = repaymentFor({
+        amountCents: scenarioBorrowCents,
+        annualRatePercent: scenario.annualRatePercent,
+        termMonths: scenarioTermMonths,
+        startDate: today,
+      }).repaymentMonthlyCents;
+      const scenarioLeftMonthlyCents =
+        takeHomeMonthlyCents === null
+          ? 0
+          : takeHomeMonthlyCents - scenarioRepaymentMonthlyCents - homeCostsMonthlyCents;
+      return {
+        name: scenario.name,
+        annualRatePercent: scenario.annualRatePercent,
+        termYears: scenario.termYears,
+        rateVariabilityPercent: scenario.rateVariabilityPercent ?? null,
+        repaymentMonthlyCents: scenarioRepaymentMonthlyCents,
+        leftForActualLifeFortnightlyCents: monthlyToFortnightlyCents(scenarioLeftMonthlyCents),
+      };
+    });
+  }
+
   return {
     asOf: todayStr,
     status,
@@ -441,6 +542,7 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
       homeCostsMonthlyCents,
       termYears,
       annualRatePercent,
+      todayAnnualRatePercent: reads.sharedRate ?? FALLBACK_ANNUAL_RATE_PERCENT,
       tags: {
         takeHome: takeHomeTag,
         usualSpending: usualSpendingTag,
@@ -458,5 +560,6 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
       repaymentFortnightlyCents: monthlyToFortnightlyCents(calculatorRepaymentMonthlyCents),
     },
     nextPayDate,
+    ...(scenarioRows === undefined ? {} : { scenarios: scenarioRows }),
   };
 }

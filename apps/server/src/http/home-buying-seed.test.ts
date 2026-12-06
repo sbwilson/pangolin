@@ -1,5 +1,6 @@
-// Verification test for stories 15.1 + 15.3 on the default seed: POST /api/planning/home-buying
-// answers the lender-style hero from shared data only, on the seed's today (2026-07-15). Both
+// Verification test for stories 15.1 + 15.3 and the HB-8 scenarios (entry 4) on the default
+// seed: POST /api/planning/home-buying answers the lender-style hero from shared data only,
+// on the seed's today (2026-07-15), and one row per requested scenario. Both
 // partners get byte-identical plans, A's private rows are absent from every figure, the route
 // computes only (no audit row, nothing stored), and the seeded "Joint credit card" is the one
 // account carrying a credit limit. The cents below are hand-computed from the seed:
@@ -26,7 +27,12 @@
 //   rate       "Fortnightly home loan" is the first shared loan with terms; its series says
 //              6% from 2026-01-15 and 6.5% from today;
 //   pay day    the first shared anchor (A's, 2026-07-03 fortnightly, calendar — no household
-//              anchor is set) next falls on 2026-07-17.
+//              anchor is set) next falls on 2026-07-17;
+//   scenarios  (story HB-8 entry 4) three cards at 6.5 / 7 / 7.5 % over 30 years: tested at
+//              +3 pp the walks answer 30 841 966 (9.5 %), 29 551 549 (10 %) and 28 350 814
+//              (10.5 %), none near the 148 200 000 cap; their own borrow costs 194 943 /
+//              196 608 / 198 234 a month at those rates (walk), leaving 1 332 557 / 1 330 892
+//              / 1 329 266 a month — 615 026 / 614 258 / 613 507 a fortnight.
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -153,6 +159,17 @@ async function ask(body: unknown, user = "user-a"): Promise<{ status: number; bo
 const auditCount = () =>
   (db.prepare("SELECT COUNT(*) AS n FROM audit_log").get() as { n: number }).n;
 
+/** Three cards at 6.5 / 7 / 7.5 %, B selected — B's rate and term duplicate the top level. */
+const scenariosBody = {
+  annualRatePercent: "7",
+  termYears: 30,
+  scenarios: [
+    { name: "Today's rate", annualRatePercent: "6.5", termYears: 30 },
+    { name: "Plus 0.5", annualRatePercent: "7", termYears: 30 },
+    { name: "Plus 1", annualRatePercent: "7.5", termYears: 30 },
+  ],
+};
+
 describe("POST /api/planning/home-buying on the seeded world", () => {
   it("seeds a credit limit on exactly the Joint credit card", () => {
     // Story 15.1 lands the column; the seed names one card and nothing else.
@@ -231,6 +248,11 @@ describe("POST /api/planning/home-buying on the seeded world", () => {
     const asB = await ask({}, "user-b");
     expect(asB.status).toBe(200);
     expect(JSON.stringify(asB.body)).toBe(JSON.stringify(asA.body));
+    // The same guard holds for a scenarios body (story HB-8 entry 4): A's private cards and
+    // accounts never feed a row, so B reads the identical bytes.
+    const scenA = await ask(scenariosBody);
+    const scenB = await ask(scenariosBody, "user-b");
+    expect(JSON.stringify(scenB.body)).toBe(JSON.stringify(scenA.body));
   });
 
   it("relabels what the body types over, and keeps deriving the rest", async () => {
@@ -312,7 +334,73 @@ describe("POST /api/planning/home-buying on the seeded world", () => {
     expect(auditCount()).toBe(before);
   });
 
+  it("answers hand-pinned scenario rows with the selected one driving the hero", async () => {
+    const before = auditCount();
+    const { status, body } = await ask(scenariosBody);
+    expect(status).toBe(200);
+    // B is selected: its 7 % / 30 years duplicate the top level, so the hero rides the 10 %
+    // walk's 29 551 549 (header pins) — 196 608 a month, 614 258 a fortnight left for life.
+    expect(body.hero.borrowCents).toBe(29_551_549);
+    expect(body.hero.repaymentMonthlyCents).toBe(196_608);
+    expect(body.hero.leftForActualLifeFortnightlyCents).toBe(614_258);
+    // Rows in request order, each at its own rate and term (the header's hand-derived walks):
+    // A is the default hero's figure again at 6.5 %, C the 10.5 % walk's at 7.5 %.
+    const rows = (planBody: {
+      scenarios: {
+        name: string;
+        annualRatePercent: string;
+        repaymentMonthlyCents: number;
+        leftForActualLifeFortnightlyCents: number;
+      }[];
+    }) =>
+      planBody.scenarios.map((row) => [
+        row.name,
+        row.annualRatePercent,
+        row.repaymentMonthlyCents,
+        row.leftForActualLifeFortnightlyCents,
+      ]);
+    expect(rows(body)).toEqual([
+      ["Today's rate", "6.5", 194_943, 615_026],
+      ["Plus 0.5", "7", 196_608, 614_258],
+      ["Plus 1", "7.5", 198_234, 613_507],
+    ]);
+    // The selected scenario's row equals the hero, cent for cent (the Design Notes' equality).
+    expect(body.scenarios[1].repaymentMonthlyCents).toBe(body.hero.repaymentMonthlyCents);
+    expect(body.scenarios[1].leftForActualLifeFortnightlyCents).toBe(
+      body.hero.leftForActualLifeFortnightlyCents,
+    );
+    // Nothing set, nothing echoed: every row carries `rateVariabilityPercent: null`.
+    expect(
+      body.scenarios.map((row: { rateVariabilityPercent: unknown }) => row.rateVariabilityPercent),
+    ).toEqual([null, null, null]);
+    // Still compute-only (HB-11): rows leave no trace either.
+    expect(auditCount()).toBe(before);
+  });
+
+  it("carries a scenario's rate variability and moves no figure with it", async () => {
+    const plain = await ask(scenariosBody);
+    const swung = await ask({
+      ...scenariosBody,
+      scenarios: [
+        scenariosBody.scenarios[0],
+        scenariosBody.scenarios[1],
+        { ...scenariosBody.scenarios[2], rateVariabilityPercent: "1" },
+      ],
+    });
+    expect(swung.status).toBe(200);
+    expect(swung.body.scenarios[2].rateVariabilityPercent).toBe("1");
+    // Rows and hero byte-identical to the empty-variability answer once the echo drops out —
+    // the value is inert this entry, like the 15.3 rent chip.
+    const strip = (planBody: { scenarios: Record<string, unknown>[] }): string =>
+      JSON.stringify({
+        ...planBody,
+        scenarios: planBody.scenarios.map(({ rateVariabilityPercent: _v, ...rest }) => rest),
+      });
+    expect(strip(swung.body)).toBe(strip(plain.body));
+  });
+
   it("refuses a malformed body with 400", async () => {
+    const card = { name: "A", annualRatePercent: "6.5", termYears: 30 };
     for (const bad of [
       { annualRatePercent: "six" },
       { bufferPercentagePoints: "-1" },
@@ -323,6 +411,14 @@ describe("POST /api/planning/home-buying on the seeded world", () => {
       { cardRatePercentPerMonth: "10.5" },
       { dtiMultiple: "0" },
       { dtiMultiple: "16" },
+      // Scenario payloads (story HB-8 entry 4): four is one too many, a name is required, and
+      // the plan's matrix rates a 101 % rate, a 0-year term and a 20 pp swing all 400.
+      { scenarios: [] },
+      { scenarios: [card, card, card, { ...card, name: "D" }] },
+      { scenarios: [{ ...card, name: "" }] },
+      { scenarios: [{ ...card, annualRatePercent: "101" }] },
+      { scenarios: [{ ...card, termYears: 0 }] },
+      { scenarios: [{ ...card, rateVariabilityPercent: "20" }] },
     ]) {
       const { status } = await ask(bad);
       expect(status).toBe(400);

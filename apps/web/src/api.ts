@@ -2264,6 +2264,11 @@ export interface HomeBuyingInputsView {
   readonly homeCostsMonthlyCents: number;
   readonly termYears: number;
   readonly annualRatePercent: string;
+  /**
+   * The shared "today" rate with the fallback applied — never the typed override, so the
+   * hero's quick-rate pills keep centring on today while a typed rate drives the hero.
+   */
+  readonly todayAnnualRatePercent: string;
   readonly tags: {
     /** Null beside a null figure: nothing was measured and nothing was typed. */
     readonly takeHome: HomeBuyingSource | null;
@@ -2330,6 +2335,20 @@ export interface HomeBuyingCalculator {
   readonly repaymentFortnightlyCents: number;
 }
 
+/**
+ * One scenario row (story HB-8 entry 4): the hero's maths re-run at that scenario's rate and
+ * term. `rateVariabilityPercent` is carried and echoed; it moves no figure this entry.
+ */
+export interface ScenarioRow {
+  readonly name: string;
+  readonly annualRatePercent: string;
+  readonly termYears: number;
+  /** `null` when the scenario carries none; the card hides the caption slice then. */
+  readonly rateVariabilityPercent: string | null;
+  readonly repaymentMonthlyCents: number;
+  readonly leftForActualLifeFortnightlyCents: number;
+}
+
 /** One compute-only plan: `empty` prompts typed income, `noHeadroom` warns instead of a hero. */
 export interface HomeBuyingPlan {
   readonly asOf: string;
@@ -2340,6 +2359,19 @@ export interface HomeBuyingPlan {
   readonly lender: HomeBuyingLenderView | null;
   readonly calculator: HomeBuyingCalculator;
   readonly nextPayDate: string | null;
+  /**
+   * One row per requested scenario, in request order (story HB-8 entry 4); absent when the
+   * request carried no `scenarios`.
+   */
+  readonly scenarios?: readonly ScenarioRow[];
+}
+
+/** One scenario card as the request carries it (story HB-8 entry 4). */
+export interface HomeBuyingScenarioInput {
+  readonly name: string;
+  readonly annualRatePercent: string;
+  readonly termYears: number;
+  readonly rateVariabilityPercent?: string | undefined;
 }
 
 /** The typed overrides of a plan request; empty means ask for the defaults. */
@@ -2357,6 +2389,8 @@ export type HomeBuyingOverrides = Partial<{
   readonly rentIncludedPercent: string;
   readonly cardRatePercentPerMonth: string;
   readonly dtiMultiple: string;
+  // The scenario cards (story HB-8 entry 4): absent means no rows.
+  readonly scenarios: readonly HomeBuyingScenarioInput[];
 }>;
 
 /** Asks for one plan (story 15.1); compute-only, refusals throw `ApiError`, nothing is stored. */

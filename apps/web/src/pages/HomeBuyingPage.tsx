@@ -1,14 +1,17 @@
-// `/planning/home-buying` (stories 15.1 + 15.3): the lender-style borrowing hero on shared
-// data. Every figure is the server's; the web only formats and relays (HB-12) — typed fields,
-// the rate slider and the five assumption chips post debounced asks, the last plan stays on
-// screen while one is in flight (dimmed to 60%), and a failed recalc keeps the last figures
-// with one plain message. Copy follows the mockup (key-home-buying.html:233-262); scenarios,
-// properties and saved plans are later entries and deliberately absent.
-import { useMemo, useState } from "react";
-import type { HomeBuyingOverrides } from "../api.ts";
+// `/planning/home-buying` (stories 15.1 + 15.3, HB-8 scenarios): the lender-style borrowing
+// hero on shared data. Every figure is the server's; the web only formats and relays (HB-12) —
+// typed fields, the rate slider, the five assumption chips and the scenario cards post debounced
+// asks, the last plan stays on screen while one is in flight (dimmed to 60%), and a failed
+// recalc keeps the last figures with one plain message. The scenarios (story HB-8 entry 4) are
+// page state only: the selected card's rate/term ride the existing top-level overrides, the
+// `scenarios` array adds the rows the Scenarios card shows. Properties and saved plans are
+// later entries and deliberately absent.
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { HomeBuyingOverrides, HomeBuyingScenarioInput, ScenarioRow } from "../api.ts";
 import { MascotIcon } from "../components/MascotLogo.tsx";
 import { useHomeBuying } from "../hooks/useHomeBuying.ts";
 import { formatWholeDollars, parseCents } from "../lib/money.ts";
+import { quickRatePills } from "../lib/rate-pills.ts";
 import { cn } from "../lib/utils.ts";
 
 /** Money text with thousands separators stripped — display, never arithmetic. */
@@ -61,6 +64,226 @@ function buildOverrides(fields: TypedFields): HomeBuyingOverrides {
     if (cents !== undefined && cents >= 0) overrides.calculatorAmountCents = cents;
   }
   return overrides;
+}
+
+// ———— Scenario cards (story HB-8 entry 4) ————
+// Page state only, never stored (saved plans are entry 8). The selected card's rate and term
+// are what the request sends top-level — the hero path from 15.1 is untouched; the `scenarios`
+// array only adds the response rows the cards echo. Junk typed mid-edit never reaches the
+// wire: each field falls back to the last value the server applied at that index.
+
+/** One scenario card as the page holds it; every figure stays the person's raw text. */
+interface Scenario {
+  readonly id: string;
+  /** Committed already: the rename editor accepts 1–40 trimmed characters only. */
+  name: string;
+  /** Rate percent as typed — junk displays, but the wire carries `lastRate` meanwhile. */
+  rate: string;
+  /** The last rate text that passed the wire bounds. */
+  lastRate: string;
+  /** Rate variability in pp as typed; `""` and anything invalid ride nothing. */
+  variability: string;
+  /** Term in whole years as typed. */
+  term: string;
+  /** The last term text that passed the wire bounds. */
+  lastTerm: number;
+}
+
+/** Position letters the mockup's discs show: A, B, C. */
+const SCENARIO_LETTERS = ["A", "B", "C"] as const;
+
+/** Fresh keys for card state — minted in handlers, never inside a state updater. */
+let scenarioSeq = 0;
+const nextScenarioId = (): string => `scenario-${String(++scenarioSeq)}`;
+
+/** The wire bounds: a 0–100 % decimal string (the server's per-scenario `boundedPercent`). */
+const isRateText = (text: string): boolean =>
+  RATE_RE.test(text) && Number(text) >= 0 && Number(text) <= 100;
+
+/** A whole-year term inside 1–50. */
+const isTermText = (text: string): boolean =>
+  /^\d+$/.test(text) && Number(text) >= 1 && Number(text) <= 50;
+
+/** A 0–10 pp swing; `""`, zero and anything invalid ride no field (none shown, none sent). */
+const scenarioVariability = (text: string): string | undefined =>
+  RATE_RE.test(text) && Number(text) > 0 && Number(text) <= 10 ? text : undefined;
+
+/** The swing editor's parse: clearing to empty or any parseable zero ("0", "0.0", "0.00")
+ *  rides nothing; 0–10 rides as typed. */
+const parseSwing = (text: string): string | undefined => {
+  const trimmed = text.trim();
+  if (trimmed === "") return "";
+  const value = Number(trimmed);
+  if (Number.isFinite(value) && value === 0) return "";
+  return scenarioVariability(text);
+};
+
+/** One card's wire shape: mid-typing junk never travels — the last valid text does. */
+function wireScenario(scenario: Scenario): HomeBuyingScenarioInput {
+  const swing = scenarioVariability(scenario.variability);
+  return {
+    name: scenario.name,
+    annualRatePercent: isRateText(scenario.rate) ? scenario.rate : scenario.lastRate,
+    termYears: isTermText(scenario.term) ? Number(scenario.term) : scenario.lastTerm,
+    ...(swing === undefined ? {} : { rateVariabilityPercent: swing }),
+  };
+}
+
+/** A removal parked for the Undo toast: the card, where it sat, and who was selected. */
+interface UndoRemoval {
+  readonly scenario: Scenario;
+  readonly index: number;
+  readonly selectedId: string;
+}
+
+const PILL =
+  "inline-flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1 text-xs tabular-nums text-foreground";
+const PILL_ON = "border-primary bg-primary font-semibold text-primary-foreground";
+
+/** The `.sc` card: letter disc (the accessible select), name with pencil, rows and caption. */
+function ScenarioCard(props: {
+  readonly scenario: Scenario;
+  readonly index: number;
+  /** The server's row at this index; undefined while the first scenarios ask is in flight. */
+  readonly row: ScenarioRow | undefined;
+  readonly selected: boolean;
+  readonly removable: boolean;
+  readonly editingName: boolean;
+  readonly editingSwing: boolean;
+  readonly onSelect: () => void;
+  readonly onStartRename: () => void;
+  readonly onCommitName: (name: string) => void;
+  readonly onCancelRename: () => void;
+  readonly onStartSwing: () => void;
+  readonly onCommitSwing: (swing: string) => void;
+  readonly onCancelSwing: () => void;
+  readonly onRemove: () => void;
+}) {
+  const { scenario, index, row, selected } = props;
+  const swing = scenarioVariability(scenario.variability);
+  return (
+    // Selection is the letter disc — the mockup's `.sh b`, pressed when the card drives the
+    // hero. A whole-card click would put a dead mouse-only handler on a static div (or bury
+    // the rename and remove buttons inside an interactive role, which axe forbids).
+    <div
+      className={cn(
+        "rounded-xl border-2 p-3.5",
+        selected ? "border-primary bg-card" : "border-border bg-card hover:border-primary/40",
+      )}
+      data-testid={`scenario-card-${String(index)}`}
+    >
+      <div className="mb-2 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={props.onSelect}
+          aria-pressed={selected}
+          aria-label={`Use ${scenario.name} to drive the number`}
+          className={cn(
+            "grid size-6 shrink-0 place-items-center rounded-full border text-xs font-semibold",
+            selected
+              ? "border-primary bg-primary text-primary-foreground"
+              : "border-border bg-background text-foreground",
+          )}
+          data-testid={`scenario-select-${String(index)}`}
+        >
+          {SCENARIO_LETTERS[index] ?? String(index + 1)}
+        </button>
+        {props.editingName ? (
+          <span>
+            <ChipEditor
+              label="Scenario name"
+              initial={scenario.name}
+              suffix={undefined}
+              parse={(text) => {
+                const name = text.trim();
+                return name !== "" && name.length <= 40 ? name : undefined;
+              }}
+              onCommit={props.onCommitName}
+              onCancel={props.onCancelRename}
+            />
+          </span>
+        ) : (
+          <>
+            <span className="truncate text-sm font-semibold">{scenario.name}</span>
+            <button
+              type="button"
+              onClick={props.onStartRename}
+              aria-label={`Rename ${scenario.name}`}
+              className="text-muted-foreground"
+              data-testid={`scenario-rename-${String(index)}`}
+            >
+              <ChipPencil />
+            </button>
+            {props.removable && (
+              <button
+                type="button"
+                onClick={props.onRemove}
+                aria-label={`Remove ${scenario.name}`}
+                className="ml-auto text-xs text-muted-foreground hover:text-destructive"
+                data-testid={`scenario-remove-${String(index)}`}
+              >
+                Remove
+              </button>
+            )}
+          </>
+        )}
+      </div>
+      <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+        <dt className="text-muted-foreground">Rate</dt>
+        <dd className="m-0 text-right font-semibold tabular-nums">
+          {row === undefined ? "—" : `${row.annualRatePercent}%`}
+        </dd>
+        <dt className="text-muted-foreground">Repayments</dt>
+        <dd className="m-0 text-right font-semibold tabular-nums">
+          {row === undefined ? "—" : `${formatWholeDollars(row.repaymentMonthlyCents)} / mo`}
+        </dd>
+        <dt className="text-muted-foreground">Left for actual life</dt>
+        <dd className="m-0 text-right font-semibold tabular-nums">
+          {row === undefined
+            ? "—"
+            : `${formatWholeDollars(row.leftForActualLifeFortnightlyCents)} / fn`}
+        </dd>
+      </dl>
+      {/* The caption (story HB-8 entry 4): the applied term, and the typed ± swing when the card
+          carries one — HB-3's typed per-scenario field, inert on the maths this entry. */}
+      <div
+        className="mt-2.5 flex items-center gap-1 text-xs text-muted-foreground"
+        data-testid={`scenario-caption-${String(index)}`}
+      >
+        {props.editingSwing ? (
+          <span>
+            <ChipEditor
+              label="Rate variability"
+              initial={scenario.variability}
+              suffix="% swing"
+              parse={parseSwing}
+              onCommit={props.onCommitSwing}
+              onCancel={props.onCancelSwing}
+            />
+          </span>
+        ) : (
+          <>
+            <span>
+              {row === undefined ? scenario.term : String(row.termYears)} years
+              {swing !== undefined && ` \u00b7 \u00b1${swing}% rate swing`}
+            </span>
+            <button
+              type="button"
+              onClick={props.onStartSwing}
+              aria-label={`Rate variability for ${scenario.name}`}
+              className="text-muted-foreground"
+              data-testid={`scenario-swing-${String(index)}`}
+            >
+              <ChipPencil />
+            </button>
+          </>
+        )}
+      </div>
+      {selected && (
+        <div className="mt-2.5 text-xs font-semibold text-primary">Drives the number above</div>
+      )}
+    </div>
+  );
 }
 
 /** The next pay date as people read it: "15 Jul". Display only. */
@@ -319,12 +542,145 @@ export function HomeBuyingPage() {
   // nothing is stored, the server defaults what is absent.
   const [chipEdits, setChipEdits] = useState<ChipEdits>({});
   const [editingChip, setEditingChip] = useState<ChipKey | null>(null);
-  const overrides = useMemo(
-    () => ({ ...buildOverrides(fields), ...chipEdits }),
-    [fields, chipEdits],
+  // The scenario cards (story HB-8 entry 4): page state only, never stored. Seeded once when
+  // the first plan lands, from the rate and term that plan actually applied — the opening view
+  // keeps the Pangolin figures under a name.
+  const [scenarios, setScenarios] = useState<Scenario[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editingNameId, setEditingNameId] = useState<string | null>(null);
+  const [editingSwingId, setEditingSwingId] = useState<string | null>(null);
+  const [undoRemoval, setUndoRemoval] = useState<UndoRemoval | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seededRef = useRef(false);
+
+  const selectedIndex = Math.max(
+    0,
+    scenarios.findIndex((s) => s.id === selectedId),
   );
+  const selected = scenarios[selectedIndex];
+
+  // The request (Design Notes): the selected card's rate and term ride the existing top-level
+  // overrides — the hero path from 15.1 is untouched — and the array only adds the rows. A
+  // stale pre-seed `fields` entry loses to the explicit keys below.
+  const overrides = useMemo<HomeBuyingOverrides>(() => {
+    const base = { ...buildOverrides(fields), ...chipEdits };
+    if (scenarios.length === 0) return base;
+    const wire = scenarios.map((s) => wireScenario(s));
+    const chosen = wire[selectedIndex] ?? wire[0]!;
+    return {
+      ...base,
+      annualRatePercent: chosen.annualRatePercent,
+      termYears: chosen.termYears,
+      scenarios: wire,
+    };
+  }, [fields, chipEdits, scenarios, selectedIndex]);
   const state = useHomeBuying(overrides);
   const plan = state.plan;
+
+  // Seed once, from the first plan's applied rate/term — never before there is a plan to echo.
+  useEffect(() => {
+    if (seededRef.current || plan === null) return;
+    seededRef.current = true;
+    const id = nextScenarioId();
+    const rate = plan.inputs.annualRatePercent;
+    const term = String(plan.inputs.termYears);
+    setScenarios([
+      {
+        id,
+        name: "Today\u2019s rate",
+        rate,
+        lastRate: rate,
+        variability: "",
+        term,
+        lastTerm: plan.inputs.termYears,
+      },
+    ]);
+    setSelectedId(id);
+  }, [plan]);
+
+  // The hero's rate/term and the calculator's rate edit the selected card once scenarios
+  // exist — the card drives the top-level, not the old free-floating field.
+  const applyRateToSelected = (text: string) => {
+    if (scenarios.length === 0) {
+      setFields((before) => ({ ...before, annualRatePercent: text }));
+      return;
+    }
+    setScenarios((before) =>
+      before.map((s) =>
+        s.id === selectedId
+          ? { ...s, rate: text, ...(isRateText(text) ? { lastRate: text } : {}) }
+          : s,
+      ),
+    );
+  };
+  const applyTermToSelected = (text: string) => {
+    if (scenarios.length === 0) {
+      setFields((before) => ({ ...before, termYears: text }));
+      return;
+    }
+    setScenarios((before) =>
+      before.map((s) =>
+        s.id === selectedId
+          ? { ...s, term: text, ...(isTermText(text) ? { lastTerm: Number(text) } : {}) }
+          : s,
+      ),
+    );
+  };
+
+  const selectScenario = (id: string) => setSelectedId(id);
+
+  const addScenario = () => {
+    if (scenarios.length >= 3) return;
+    // Add duplicates the selected card's inputs, named by its position letter (B, C).
+    const id = nextScenarioId();
+    setScenarios((before) => {
+      const source = before.find((s) => s.id === selectedId) ?? before[before.length - 1];
+      if (source === undefined) return before;
+      const letter = SCENARIO_LETTERS[before.length] ?? String(before.length + 1);
+      return [...before, { ...source, id, name: letter }];
+    });
+    setSelectedId(id);
+  };
+
+  const removeScenario = (id: string) => {
+    const index = scenarios.findIndex((s) => s.id === id);
+    if (index < 0 || scenarios.length <= 1) return;
+    const removed = scenarios[index]!;
+    setScenarios((before) => before.filter((s) => s.id !== id));
+    // Only removing the SELECTED card moves the selection — to its neighbour: the next card,
+    // or the last one left. A non-selected card going must not drag the hero to another rate.
+    if (selectedId === id) {
+      const neighbour = scenarios[index + 1] ?? scenarios[index - 1];
+      setSelectedId(neighbour?.id ?? null);
+    }
+    if (editingNameId === id) setEditingNameId(null);
+    if (editingSwingId === id) setEditingSwingId(null);
+    setUndoRemoval({ scenario: removed, index, selectedId: selectedId ?? removed.id });
+    if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = setTimeout(() => {
+      setUndoRemoval(null);
+      undoTimerRef.current = null;
+    }, 10_000);
+  };
+
+  const undoRemove = () => {
+    if (undoTimerRef.current !== null) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    const removal = undoRemoval;
+    setUndoRemoval(null);
+    if (removal === null) return;
+    // Back at its original index with the selection restored — but only when the card really
+    // comes back: three can't go to four, so an Undo after fresh adds just dismisses the toast.
+    // Restoring the selection without the insert would name a card that isn't there, unpressing
+    // every disc and deadening the rate and term fields.
+    if (scenarios.length >= 3 || scenarios.some((s) => s.id === removal.scenario.id)) return;
+    const next = [...scenarios];
+    next.splice(removal.index, 0, removal.scenario);
+    setScenarios(next);
+    setSelectedId(removal.selectedId);
+  };
 
   const setField = (key: FieldKey) => (text: string) =>
     setFields((before) => ({ ...before, [key]: text }));
@@ -338,10 +694,21 @@ export function HomeBuyingPage() {
   const hero = plan?.hero ?? null;
   const lender = plan?.lender ?? null;
   const nextPayDate = plan?.nextPayDate ?? null;
-  const rate = fields.annualRatePercent ?? inputs?.annualRatePercent ?? "6.09";
+  // The hero's rate echo: the selected card's text once scenarios exist (mid-typing included),
+  // the typed field or the plan's applied rate before the seed — as it always was.
+  const rate = selected
+    ? selected.rate
+    : (fields.annualRatePercent ?? inputs?.annualRatePercent ?? "6.09");
   // The slider carries the rate the plan applied; mid-typing it stays on the last applied one.
   // An out-of-range value is clamped by the input itself (4–10, step 0.05).
-  const sliderRate = RATE_RE.test(rate) ? rate : (inputs?.annualRatePercent ?? "6.09");
+  const sliderRate = RATE_RE.test(rate)
+    ? rate
+    : (selected?.lastRate ?? inputs?.annualRatePercent ?? "6.09");
+  // The rate the server applied to the selected card — the pills light on that, not on
+  // mid-typing text; the response echoes a rate string verbatim, so this holds at rest.
+  const appliedRate =
+    plan?.scenarios?.[selectedIndex]?.annualRatePercent ?? inputs?.annualRatePercent;
+  const todayRate = inputs?.todayAnnualRatePercent;
   const recalcFailed = state.error !== null;
 
   const depositCents = inputs?.depositCents ?? null;
@@ -452,7 +819,7 @@ export function HomeBuyingPage() {
               step="0.05"
               value={sliderRate}
               aria-label="Interest rate"
-              onChange={(event) => setField("annualRatePercent")(event.target.value)}
+              onChange={(event) => applyRateToSelected(event.target.value)}
               className="h-2 min-w-0 flex-1 cursor-pointer appearance-none rounded-lg bg-muted accent-primary"
               data-testid="rate-slider"
             />
@@ -462,13 +829,40 @@ export function HomeBuyingPage() {
                 inputMode="decimal"
                 aria-label="Interest rate percent"
                 value={rate}
-                onChange={(event) => setField("annualRatePercent")(event.target.value)}
+                onChange={(event) => applyRateToSelected(event.target.value)}
                 className="w-14 bg-transparent text-right outline-none"
                 data-testid="rate-input"
               />
               <span className="text-muted-foreground">%</span>
             </span>
           </div>
+          {/* Quick rates (story HB-8 entry 4): today ± half a point and a full point up, on the
+              shared today rate — the pill equal to today carries the tag, the pill matching the
+              applied rate sits "on". Clicking sets the selected card's rate. */}
+          {todayRate !== undefined && (
+            <fieldset
+              className="m-0 mt-3 flex flex-wrap items-center gap-1.5 border-0 p-0"
+              aria-label="Quick rates"
+              data-testid="quick-rates"
+            >
+              {quickRatePills(todayRate).map((pillRate) => {
+                const on = appliedRate !== undefined && Number(pillRate) === Number(appliedRate);
+                const isToday = Number(pillRate) === Number(todayRate);
+                return (
+                  <button
+                    type="button"
+                    key={pillRate}
+                    onClick={() => applyRateToSelected(pillRate)}
+                    aria-pressed={on}
+                    className={cn(PILL, on && PILL_ON)}
+                    data-testid={`rate-pill-${pillRate}`}
+                  >
+                    {pillRate}%{isToday && <small className="text-[10px] opacity-85">today</small>}
+                  </button>
+                );
+              })}
+            </fieldset>
+          )}
         </div>
 
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -643,6 +1037,79 @@ export function HomeBuyingPage() {
         </div>
       )}
 
+      {/* The scenario cards (story HB-8 entry 4, HB-8 "up to three named scenarios side by
+          side"): one drives the hero, the rest answer the same maths at their own rate. Rows
+          index-map the request order (Design Notes); rename/reorder never re-sorts the array. */}
+      {scenarios.length > 0 && (
+        <div
+          className="mt-4 rounded-xl border border-border bg-card p-4"
+          data-testid="scenarios-card"
+        >
+          <h3 className="m-0 text-sm font-semibold">Scenarios</h3>
+          <p className="m-0 mt-1 text-xs text-muted-foreground">
+            Side by side. Pick one to drive the big number.
+          </p>
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {scenarios.map((scenario, index) => (
+              <ScenarioCard
+                key={scenario.id}
+                scenario={scenario}
+                index={index}
+                row={plan?.scenarios?.[index]}
+                selected={scenario.id === selectedId}
+                removable={scenarios.length > 1}
+                editingName={editingNameId === scenario.id}
+                editingSwing={editingSwingId === scenario.id}
+                onSelect={() => selectScenario(scenario.id)}
+                onStartRename={() => setEditingNameId(scenario.id)}
+                onCommitName={(name) => {
+                  setEditingNameId(null);
+                  setScenarios((before) =>
+                    before.map((s) => (s.id === scenario.id ? { ...s, name } : s)),
+                  );
+                }}
+                onCancelRename={() => setEditingNameId(null)}
+                onStartSwing={() => setEditingSwingId(scenario.id)}
+                onCommitSwing={(swing) => {
+                  setEditingSwingId(null);
+                  setScenarios((before) =>
+                    before.map((s) => (s.id === scenario.id ? { ...s, variability: swing } : s)),
+                  );
+                }}
+                onCancelSwing={() => setEditingSwingId(null)}
+                onRemove={() => removeScenario(scenario.id)}
+              />
+            ))}
+            <button
+              type="button"
+              onClick={addScenario}
+              disabled={scenarios.length >= 3}
+              className={cn(
+                "flex flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-border p-3 text-xs text-muted-foreground",
+                scenarios.length < 3 && "hover:border-primary/60 hover:text-foreground",
+              )}
+              data-testid="scenario-add"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              <span>Add scenario</span>
+              {scenarios.length >= 3 && <span className="text-[10px]">Three at most</span>}
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="mt-4 rounded-xl border border-border bg-card p-4" data-testid="inputs-card">
         <h3 className="m-0 text-sm font-semibold">What we&#8217;re working with</h3>
         <p className="m-0 mt-1 text-xs text-muted-foreground">
@@ -704,8 +1171,10 @@ export function HomeBuyingPage() {
                 id="term-years"
                 type="text"
                 inputMode="numeric"
-                value={fields.termYears ?? String(inputs?.termYears ?? 30)}
-                onChange={(event) => setField("termYears")(event.target.value)}
+                value={
+                  selected ? selected.term : (fields.termYears ?? String(inputs?.termYears ?? 30))
+                }
+                onChange={(event) => applyTermToSelected(event.target.value)}
                 className="w-12 bg-transparent outline-none"
                 data-testid="term-years-input"
               />
@@ -749,7 +1218,7 @@ export function HomeBuyingPage() {
                 type="text"
                 inputMode="decimal"
                 value={rate}
-                onChange={(event) => setField("annualRatePercent")(event.target.value)}
+                onChange={(event) => applyRateToSelected(event.target.value)}
                 className="w-16 bg-transparent outline-none"
                 data-testid="calc-rate-input"
               />
@@ -774,6 +1243,27 @@ export function HomeBuyingPage() {
           />
         </div>
       </div>
+      {/* The Undo toast for a removed card (the GoalsPage idiom): ~10 s, and Undo restores the
+          card at its original index with the selection. */}
+      {undoRemoval !== null && (
+        <div
+          role="status"
+          data-testid="undo-toast"
+          className="fixed bottom-6 right-6 z-50 flex max-w-md items-center gap-3 rounded-xl border border-border bg-card p-4 text-xs text-foreground shadow-xl"
+        >
+          <span className="flex-1 leading-normal">
+            Removed &#8220;{undoRemoval.scenario.name}&#8221;.
+          </span>
+          <button
+            type="button"
+            onClick={undoRemove}
+            className="shrink-0 rounded-md border border-border bg-background px-2.5 py-1 font-semibold text-foreground hover:bg-muted"
+            data-testid="undo-removal"
+          >
+            Undo
+          </button>
+        </div>
+      )}
     </section>
   );
 }

@@ -1,8 +1,9 @@
-// Stories 15.1 + 15.3 end to end: the lender-style hero settles from the seeded shared data, a
-// typed fortnightly income recomputes it, an assumption chip moves it, and both partners' plan
+// Stories 15.1 + 15.3 (+ HB-8 scenarios) end to end: the lender-style hero settles from the
+// seeded shared data, a typed fortnightly income recomputes it, an assumption chip moves it,
+// the scenario cards sit side by side answering the API's rows, and both partners' plan
 // response bodies are byte-identical. Nothing hard-codes the seed: every figure is read from
-// POST /api/planning/home-buying and compared with what the page renders; only the income and
-// the chip value the test itself types are pinned.
+// POST /api/planning/home-buying and compared with what the page renders; only the income,
+// chip value and scenario rate the test itself types are pinned.
 import type { Page } from "@playwright/test";
 import { loadAccount, signInWithPassword } from "./helpers/account.ts";
 import { expect, test } from "./helpers/csp.ts";
@@ -20,6 +21,13 @@ interface HomeBuyingBody {
   status: string;
   hero: { borrowCents: number; placeUpToCents: number } | null;
   lender: { borrowCents: number; simpleBorrowCents: number } | null;
+  inputs: { annualRatePercent: string; termYears: number };
+  scenarios?: {
+    name: string;
+    annualRatePercent: string;
+    repaymentMonthlyCents: number;
+    leftForActualLifeFortnightlyCents: number;
+  }[];
 }
 
 async function plan(page: Page, body: Record<string, unknown> = {}): Promise<HomeBuyingBody> {
@@ -123,4 +131,71 @@ test("both partners receive byte-identical plans", async ({ page, browser }) => 
   } finally {
     await samContext.close();
   }
+});
+
+test("scenario cards sit side by side and answer the API rows", async ({ page }) => {
+  await signInWithPassword(page, loadAccount());
+  await page.goto("/planning/home-buying");
+  await expect(heroBorrow(page)).toBeVisible();
+
+  // The seed: one card named for today, holding the rate the opening plan applied — nothing
+  // hard-coded, the figure is read back from the API like every other one in this spec.
+  const opening = await plan(page);
+  expect(opening.inputs.annualRatePercent).toBeTruthy();
+  const seedRate = opening.inputs.annualRatePercent;
+  const term = opening.inputs.termYears;
+  await expect(page.getByTestId("scenarios-card")).toBeVisible();
+  await expect(page.getByTestId("scenario-card-0")).toContainText("Today\u2019s rate");
+  await expect(page.getByTestId("scenario-card-0")).toContainText(`${seedRate}%`);
+
+  // Add twice: duplicates named by position, selected as they land; three at most locks it.
+  await page.getByTestId("scenario-add").click();
+  await expect(page.getByTestId("scenario-card-1")).toBeVisible();
+  await page.getByTestId("scenario-add").click();
+  await expect(page.getByTestId("scenario-card-2")).toBeVisible();
+  await expect(page.getByTestId("scenario-add")).toBeDisabled();
+  await expect(page.getByTestId("scenarios-card")).toContainText("Three at most");
+
+  // Side by side: one row, three cards, increasing x.
+  const boxes = [];
+  for (const id of ["scenario-card-0", "scenario-card-1", "scenario-card-2"]) {
+    const box = await page.getByTestId(id).boundingBox();
+    expect(box).not.toBeNull();
+    boxes.push(box!);
+  }
+  expect(Math.abs(boxes[1]!.y - boxes[0]!.y)).toBeLessThan(2);
+  expect(Math.abs(boxes[2]!.y - boxes[0]!.y)).toBeLessThan(2);
+  expect(boxes[1]!.x).toBeGreaterThan(boxes[0]!.x);
+  expect(boxes[2]!.x).toBeGreaterThan(boxes[1]!.x);
+
+  // The selected card (C) takes a typed 7.25 % — the test's own figure, the only pin. The
+  // server's rows for the exact body the page sends must equal what the cards render, and
+  // the selected row must equal the hero, cent for cent (the Design Notes' duplication).
+  await page.getByTestId("rate-input").fill("7.25");
+  const body = await plan(page, {
+    annualRatePercent: "7.25",
+    termYears: term,
+    scenarios: [
+      { name: "Today\u2019s rate", annualRatePercent: seedRate, termYears: term },
+      { name: "B", annualRatePercent: seedRate, termYears: term },
+      { name: "C", annualRatePercent: "7.25", termYears: term },
+    ],
+  });
+  expect(body.status).toBe("ok");
+  expect(body.scenarios).toBeDefined();
+  expect(body.scenarios!.length).toBe(3);
+  for (const [i, row] of body.scenarios!.entries()) {
+    const card = page.getByTestId(`scenario-card-${String(i)}`);
+    await expect(card).toContainText(`${row.annualRatePercent}%`);
+    await expect(card).toContainText(`${WHOLE.format(row.repaymentMonthlyCents / 100)} / mo`);
+    await expect(card).toContainText(
+      `${WHOLE.format(row.leftForActualLifeFortnightlyCents / 100)} / fn`,
+    );
+  }
+  // A and B still sit at today's rate; C drives the hero at 7.25 %.
+  expect(body.scenarios![0]!.repaymentMonthlyCents).toBe(body.scenarios![1]!.repaymentMonthlyCents);
+  expect(body.scenarios![2]!.repaymentMonthlyCents).not.toBe(
+    body.scenarios![0]!.repaymentMonthlyCents,
+  );
+  await expect(heroBorrow(page)).toHaveText(WHOLE.format(body.hero!.borrowCents / 100));
 });

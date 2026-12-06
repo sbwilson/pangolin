@@ -26,7 +26,7 @@ import type {
 import { systemViewer } from "../system-viewer.ts";
 import { manualClock, memoryContext } from "../testing/fixtures.ts";
 import { personViewer } from "../viewer.ts";
-import { homeBuying } from "./home-buying.ts";
+import { FALLBACK_ANNUAL_RATE_PERCENT, homeBuying } from "./home-buying.ts";
 
 const T = "2026-01-01T09:00:00Z";
 const AUTH = Temporal.Instant.from(T);
@@ -419,6 +419,20 @@ describe("homeBuying", () => {
 
     expect(JSON.stringify(homeBuying(ctx, {}))).toBe(asA);
     expect(JSON.stringify(homeBuying(asPartner(ctx), {}))).toBe(asA);
+
+    // The scenario rows (story HB-8 entry 4) ride the same shared-scope reads, so a scenario
+    // body answers both partners with the same bytes even now that A holds private rows.
+    const scenariosBody = {
+      annualRatePercent: "6.5",
+      termYears: 30,
+      scenarios: [
+        { name: "A", annualRatePercent: "6", termYears: 30 },
+        { name: "B", annualRatePercent: "6.5", termYears: 30 },
+        { name: "C", annualRatePercent: "7", termYears: 30 },
+      ],
+    };
+    const asAWithScenarios = JSON.stringify(homeBuying(ctx, scenariosBody));
+    expect(JSON.stringify(homeBuying(asPartner(ctx), scenariosBody))).toBe(asAWithScenarios);
   });
 
   it("typed inputs beat the derived values and relabel themselves", () => {
@@ -725,6 +739,167 @@ describe("homeBuying", () => {
     );
     // The bounds are inclusive and decimal strings inside them are fine.
     expect(homeBuying(ctx, { bufferPercentagePoints: "10", dtiMultiple: "15" }).status).toBe("ok");
+  });
+
+  // ————— Scenarios A, B, C (story HB-8 entry 4) —————
+
+  /** Does the walk clear 360 months on this principal, rate and repayment? (The oracle above.) */
+  const clears = (principalCents: number, rate: string, repaymentCents: number): boolean => {
+    try {
+      return (
+        mortgageSchedule({
+          principalCents,
+          annualRatePercent: rate,
+          monthlyRepaymentCents: repaymentCents,
+          startDate: Temporal.PlainDate.from("2026-07-15"),
+        }).monthsToPayoff <= 360
+      );
+    } catch (error) {
+      if (error instanceof RangeError) return false;
+      throw error;
+    }
+  };
+
+  it("answers one row per scenario in request order, the hero unchanged", () => {
+    const { ctx } = seeded();
+    // B is the selected scenario: its rate and term duplicate the top-level fields, exactly as
+    // the page sends them (the Design Notes' deliberate duplication).
+    const plan = homeBuying(ctx, {
+      annualRatePercent: "6.5",
+      termYears: 30,
+      scenarios: [
+        { name: "A", annualRatePercent: "6", termYears: 30 },
+        { name: "B", annualRatePercent: "6.5", termYears: 30 },
+        { name: "C", annualRatePercent: "7", termYears: 30 },
+      ],
+    });
+    expect(plan.status).toBe("ok");
+    // The hero rides the plain top-level path: the same lender figure the 15.3 pins hold.
+    expect(plan.hero!.borrowCents).toBe(122_197_163);
+    expect(plan.hero!.repaymentMonthlyCents).toBe(772_370);
+    expect(plan.hero!.leftForActualLifeFortnightlyCents).toBe(348_522);
+
+    expect(plan.scenarios).toBeDefined();
+    expect(plan.scenarios!.length).toBe(3);
+    const [a, b, c] = plan.scenarios!;
+    // A at 6 %: tested at 9 %, the walk reaches 127 699 613 and the DTI cap 6 × 20 930 000 =
+    // 125 580 000 trims it. The cap's own cost at 6 % is 752 916 a month — oracle-pinned both
+    // ways — leaving 1 527 500 − 752 916 = 774 584 a month, 357 500 a fortnight.
+    expect(a).toEqual({
+      name: "A",
+      annualRatePercent: "6",
+      termYears: 30,
+      rateVariabilityPercent: null,
+      repaymentMonthlyCents: 752_916,
+      leftForActualLifeFortnightlyCents: 357_500,
+    });
+    expect(clears(125_580_000, "6", 752_916)).toBe(true);
+    expect(clears(125_580_000, "6", 752_915)).toBe(false);
+    // B is the selected scenario, so its row equals the hero's own figures — the duplication
+    // the Design Notes assert equal.
+    expect(b).toEqual({
+      name: "B",
+      annualRatePercent: "6.5",
+      termYears: 30,
+      rateVariabilityPercent: null,
+      repaymentMonthlyCents: plan.hero!.repaymentMonthlyCents,
+      leftForActualLifeFortnightlyCents: plan.hero!.leftForActualLifeFortnightlyCents,
+    });
+    // C at 7 %: tested at 10 %, the walk answers 117 084 468 (boundary-pinned here, the same
+    // identity the lender block checks); that borrow costs 778 966 a month at 7 % — again both
+    // ways — leaving 748 534 a month, 345 477 a fortnight.
+    expect(c).toEqual({
+      name: "C",
+      annualRatePercent: "7",
+      termYears: 30,
+      rateVariabilityPercent: null,
+      repaymentMonthlyCents: 778_966,
+      leftForActualLifeFortnightlyCents: 345_477,
+    });
+    expect(clears(117_084_468, "10", 1_027_500)).toBe(true);
+    expect(clears(117_084_468 + 1, "10", 1_027_500)).toBe(false);
+    expect(clears(117_084_468, "7", 778_966)).toBe(true);
+    expect(clears(117_084_468, "7", 778_965)).toBe(false);
+  });
+
+  it("carries no scenarios key when the request sends none", () => {
+    const { ctx } = seeded();
+    const plan = homeBuying(ctx, {});
+    expect("scenarios" in plan).toBe(false);
+    expect(JSON.stringify(plan)).not.toContain("scenarios");
+  });
+
+  it("carries the rate variability on the row and computes nothing from it", () => {
+    const { ctx } = seeded();
+    const body = {
+      annualRatePercent: "6.5",
+      termYears: 30,
+      scenarios: [
+        { name: "A", annualRatePercent: "6.5", termYears: 30 },
+        { name: "C", annualRatePercent: "7", termYears: 30 },
+      ],
+    };
+    const plain = homeBuying(ctx, body);
+    const swung = homeBuying(ctx, {
+      ...body,
+      scenarios: [body.scenarios[0]!, { ...body.scenarios[1]!, rateVariabilityPercent: "1" }],
+    });
+    expect(swung.scenarios![1]!.rateVariabilityPercent).toBe("1");
+    // Rows and hero byte-identical to the empty-variability request — the value is asserted
+    // inert, the 15.3 rent chip's trick (entry 6 or a stress row will give it work).
+    const strip = (plan: ReturnType<typeof homeBuying>): string =>
+      JSON.stringify({
+        ...plan,
+        scenarios: plan.scenarios?.map(({ rateVariabilityPercent: _v, ...rest }) => rest),
+      });
+    expect(strip(swung)).toBe(strip(plain));
+  });
+
+  it("exposes today's shared rate for the pills, fallback applied and never typed over", () => {
+    const { ctx, uow } = seeded();
+    expect(homeBuying(ctx, {}).inputs.todayAnnualRatePercent).toBe("6.5");
+    // Typing over the hero rate does not move today: the pills centre on the shared reading.
+    const typed = homeBuying(ctx, { annualRatePercent: "5.5" });
+    expect(typed.inputs.annualRatePercent).toBe("5.5");
+    expect(typed.inputs.todayAnnualRatePercent).toBe("6.5");
+    // No shared loan, no shared reading: the fallback stands in for both.
+    uow.state.loanTerms.length = 0;
+    uow.state.loanRateChanges.length = 0;
+    expect(homeBuying(ctx, {}).inputs.todayAnnualRatePercent).toBe(FALLBACK_ANNUAL_RATE_PERCENT);
+  });
+
+  it("refuses malformed scenario payloads before computing a cent", () => {
+    const { ctx } = seeded();
+    const a = { name: "A", annualRatePercent: "6.5", termYears: 30 };
+    for (const scenarios of [
+      // Four is a refusal; three is the ceiling (HB-8). An empty array asks for no rows.
+      [a, a, a, { ...a, name: "D" }],
+      [],
+      [{ ...a, name: "" }],
+      [{ ...a, name: "   " }],
+      [{ ...a, name: "x".repeat(41) }],
+      [{ ...a, annualRatePercent: "101" }],
+      [{ ...a, termYears: 0 }],
+      [{ ...a, rateVariabilityPercent: "20" }],
+      [{ ...a, rateVariabilityPercent: "-1" }],
+      // Cards hold rate, term and variability only — property choices are entry 6's story.
+      [{ ...a, propertyId: "prop-1" }],
+      "not an array",
+    ]) {
+      expect(() => homeBuying(ctx, { scenarios } as never)).toThrowError(
+        expect.objectContaining({ code: "Validation" }),
+      );
+    }
+    // Bounds are inclusive, decimals inside them pass, and the name arrives trimmed.
+    const ok = homeBuying(ctx, {
+      scenarios: [
+        { name: "  Zero  ", annualRatePercent: "0", termYears: 1, rateVariabilityPercent: "0" },
+        { name: "B", annualRatePercent: "100", termYears: 50, rateVariabilityPercent: "10" },
+        { name: "C", annualRatePercent: "6.75", termYears: 25, rateVariabilityPercent: "1.5" },
+      ],
+    });
+    expect(ok.scenarios!.length).toBe(3);
+    expect(ok.scenarios![0]!.name).toBe("Zero");
   });
 
   it("asks non-people to sign in first", () => {
