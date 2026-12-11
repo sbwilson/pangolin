@@ -157,6 +157,46 @@ export const institutionsAndAccounts: SeedModule = {
         INSTITUTION_KEYS.harbour,
         [{ person: a, shareBp: 10000 }],
       ),
+      // Story HB-7 (entry 6): the properties the home buying planner demos. All created after
+      // every existing account, so the default-rate "first shared home_loan with terms" read and
+      // every existing pin stay untouched. `createAccount` requires owner shares to sum to 100 %,
+      // so every account is fully attributed — the equity demo is named wholly to person A
+      // ("Yours — Alex 100%"), the sale demo to the household half each ("Alex & Sam 100%").
+      account(
+        ACCOUNT_KEYS.equityProperty,
+        "Equity demo property",
+        "property",
+        INSTITUTION_KEYS.harbour,
+        [{ person: a, shareBp: 10_000 }],
+      ),
+      account(ACCOUNT_KEYS.equityLoan, "Equity demo loan", "home_loan", INSTITUTION_KEYS.harbour, [
+        { person: a, shareBp: 10_000 },
+      ]),
+      // The sale demo is wholly the household's: half each, summing to a 100 % share.
+      account(
+        ACCOUNT_KEYS.sellProperty,
+        "Sale demo property",
+        "property",
+        INSTITUTION_KEYS.harbour,
+        [
+          { person: a, shareBp: 5000 },
+          { person: b, shareBp: 5000 },
+        ],
+      ),
+      account(ACCOUNT_KEYS.sellLoan, "Sale demo loan", "home_loan", INSTITUTION_KEYS.harbour, [
+        { person: a, shareBp: 5000 },
+        { person: b, shareBp: 5000 },
+      ]),
+      // Person B's flat: private, so only she sees it — as the planner's muted card. No loan;
+      // the muted card carries no figures anyway.
+      account(
+        ACCOUNT_KEYS.privatePropertyB,
+        "Person B property",
+        "property",
+        INSTITUTION_KEYS.lantern,
+        [{ person: b, shareBp: 10000 }],
+        { isPrivate: true },
+      ),
     ];
     const accounts = events.filter((e): e is AccountCreatedEvent => e.type === "account.created");
     return {

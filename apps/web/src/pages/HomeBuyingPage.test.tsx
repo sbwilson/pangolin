@@ -11,10 +11,10 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HomeBuyingPlan } from "../api.ts";
+import type { HomeBuyingPlan, HomeBuyingPropertyCard } from "../api.ts";
 import * as api from "../api.ts";
 import { HomeBuyingPage } from "./HomeBuyingPage.tsx";
 
@@ -90,19 +90,21 @@ const plan = (over: Partial<HomeBuyingPlan> = {}): HomeBuyingPlan => ({
 
 const TODAY = "Today\u2019s rate";
 
-/** One card's wire entry, as the page sends it. */
+/** One card's wire entry, as the page sends it (entry 6: every card carries its choices array). */
 const card = (
   name: string,
   annualRatePercent: string,
   termYears = 30,
   extra: Record<string, unknown> = {},
-) => ({ name, annualRatePercent, termYears, ...extra });
+) => ({ name, annualRatePercent, termYears, properties: [], ...extra });
 
-/** The body once the seed has landed: the one card drives the top-level rate and term. */
+/** The body once the seed has landed: the one card drives the top-level rate and term, and
+ *  its (initially empty) property choices ride the top level too (entry 6). */
 const seedBody = (over: Record<string, unknown> = {}) => ({
   annualRatePercent: "6.5",
   termYears: 30,
   scenarios: [card(TODAY, "6.5")],
+  properties: [],
   ...over,
 });
 
@@ -956,5 +958,177 @@ describe("HomeBuyingPage", () => {
     // mockServer predates the stress view: its plans carry scenario rows but never a
     // `stress` key, so the card stays hidden and the 15.1/15.3 page answers as it did.
     expect(screen.queryByTestId("stress-card")).toBeNull();
+  });
+});
+
+// ———— Owned properties (story HB-7 entry 6) ————
+// The "Properties you already own" card and its per-scenario flips. The figures below are
+// exactly what a plan carries; the page renders them and relays the flip — it computes none.
+
+const PROP_HAW: HomeBuyingPropertyCard = {
+  id: "prop-haw",
+  name: "Hawthorne Street",
+  kind: "investment",
+  valueCents: 78_000_000,
+  loanBalanceCents: 42_000_000,
+  rentMonthlyCents: 260_000,
+  shareBp: 10_000,
+  ownerLabel: "Alex",
+  equityCents: 20_400_000,
+  sellingCostsCents: 1_950_000,
+  cgtCents: 2_740_000,
+  saleProceedsCents: 31_310_000,
+};
+
+const PROP_MUTED = { id: "prop-new", name: "Newtown Flat", muted: true } as const;
+
+const propPlan = (over: Partial<HomeBuyingPlan> = {}): HomeBuyingPlan =>
+  plan({ properties: [PROP_HAW, PROP_MUTED], ...over });
+
+describe("owned properties card (story HB-7 entry 6)", () => {
+  it("renders the card with the mockup copy — and no Add-a-property button", async () => {
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(propPlan());
+    renderPage();
+    const cardBox = await screen.findByTestId("properties-card");
+    expect(cardBox.textContent).toContain("Properties you already own");
+    expect(cardBox.textContent).toContain(
+      "Use the equity or model selling. The big number updates as you flip.",
+    );
+    // The mockup's dl: whole-property figures, Yours = "{owner} {share}%".
+    const entry = screen.getByTestId("property-entry-prop-haw");
+    expect(entry.textContent).toContain("Hawthorne Street");
+    expect(entry.textContent).toContain("$780,000");
+    expect(entry.textContent).toContain("$420,000");
+    expect(entry.textContent).toContain("$2,600 / mo");
+    expect(entry.textContent).toContain("Alex 100%");
+    // The mockup's "Add a property" button is deliberately NOT part of this entry.
+    expect(screen.queryByRole("button", { name: /add a property/i })).toBeNull();
+    // Nothing picked yet: neither segment option is pressed.
+    const group = screen.getByRole("group", { name: "Hawthorne Street in this plan" });
+    expect(
+      within(group).getByRole("button", { name: "Use equity" }).getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(
+      within(group).getByRole("button", { name: "Sell it" }).getAttribute("aria-pressed"),
+    ).toBe("false");
+  });
+
+  it("Use equity rides the top level and the selected card, and shows its result line", async () => {
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(propPlan());
+    renderPage();
+    await screen.findByTestId("properties-card");
+    await userEvent.click(screen.getByTestId("property-choice-prop-haw-equity"));
+    await vi.waitFor(() =>
+      expect(lastBody()).toEqual(
+        seedBody({
+          scenarios: [
+            card(TODAY, "6.5", 30, { properties: [{ id: "prop-haw", choice: "equity" }] }),
+          ],
+          properties: [{ id: "prop-haw", choice: "equity" }],
+        }),
+      ),
+    );
+    const result = screen.getByTestId("property-result-prop-haw");
+    expect(result.textContent).toContain("Usable equity");
+    expect(result.textContent).toContain("$204,000");
+    expect(result.textContent).toContain("(80% of value, less the loan) goes to the deposit");
+    expect(result.textContent).toContain("Rent counts as income at 80%.");
+    expect(screen.getByTestId("property-choice-prop-haw-equity").getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+  });
+
+  it("Sell it quotes proceeds, costs and the CGT estimate; clicking the lit option clears", async () => {
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(propPlan());
+    renderPage();
+    await screen.findByTestId("properties-card");
+    await userEvent.click(screen.getByTestId("property-choice-prop-haw-sell"));
+    await vi.waitFor(() =>
+      expect(lastBody()?.properties).toEqual([{ id: "prop-haw", choice: "sell" }]),
+    );
+    const result = screen.getByTestId("property-result-prop-haw");
+    expect(result.textContent).toContain("About $313,100 to the deposit");
+    expect(result.textContent).toContain("rent and repayments drop out");
+    expect(result.textContent).toContain("2.5% selling costs ($19,500)");
+    expect(result.textContent).toContain("CGT estimate ($27,400)");
+    expect(result.textContent).toContain("estimate, not tax advice");
+    // Clicking the lit option again takes the property back out of the plan.
+    await userEvent.click(screen.getByTestId("property-choice-prop-haw-sell"));
+    await vi.waitFor(() => expect(lastBody()?.properties).toEqual([]));
+    expect(screen.queryByTestId("property-result-prop-haw")).toBeNull();
+  });
+
+  it("the muted card shows a name, a lock and dead controls — never figures", async () => {
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(propPlan());
+    renderPage();
+    const mutedCard = await screen.findByTestId("property-muted-prop-new");
+    expect(mutedCard.textContent).toContain("Newtown Flat");
+    expect(mutedCard.textContent).toContain("Not in shared plans");
+    expect(mutedCard.textContent).not.toContain("$");
+    for (const value of ["equity", "sell"]) {
+      expect(
+        (screen.getByTestId(`property-choice-prop-new-${value}`) as HTMLButtonElement).disabled,
+      ).toBe(true);
+    }
+  });
+
+  it("choices are per scenario: B's pick leaves A dark and only B's caption names it", async () => {
+    vi.mocked(api.fetchHomeBuying).mockImplementation(async (overrides) => {
+      const rows = overrides.scenarios?.map((s) => ({
+        name: s.name,
+        annualRatePercent: s.annualRatePercent,
+        termYears: s.termYears,
+        rateVariabilityPercent: s.rateVariabilityPercent ?? null,
+        repaymentMonthlyCents: 1_027_500,
+        leftForActualLifeFortnightlyCents: 230_769,
+      }));
+      return propPlan(rows === undefined ? {} : { scenarios: rows });
+    });
+    renderPage();
+    await screen.findByTestId("properties-card");
+    await userEvent.click(screen.getByTestId("scenario-add"));
+    await vi.waitFor(() => expect(screen.getAllByTestId(/^scenario-card-/)).toHaveLength(2));
+    // B is selected now, so its flip rides the top level; A's row stays choiceless.
+    await userEvent.click(screen.getByTestId("property-choice-prop-haw-equity"));
+    await vi.waitFor(() =>
+      expect(lastBody()).toEqual(
+        seedBody({
+          scenarios: [
+            card(TODAY, "6.5"),
+            card("B", "6.5", 30, { properties: [{ id: "prop-haw", choice: "equity" }] }),
+          ],
+          properties: [{ id: "prop-haw", choice: "equity" }],
+        }),
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("scenario-caption-1").textContent).toContain(
+        "\u00b7 Hawthorne Street: use equity",
+      ),
+    );
+    expect(screen.getByTestId("scenario-caption-0").textContent).not.toContain("Hawthorne");
+    // Switch back to A: the card follows A's (empty) picks and so does the top level.
+    await userEvent.click(screen.getByTestId("scenario-select-0"));
+    await vi.waitFor(() =>
+      expect(lastBody()).toEqual(
+        seedBody({
+          scenarios: [
+            card(TODAY, "6.5"),
+            card("B", "6.5", 30, { properties: [{ id: "prop-haw", choice: "equity" }] }),
+          ],
+          properties: [],
+        }),
+      ),
+    );
+    expect(screen.getByTestId("property-choice-prop-haw-equity").getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+  });
+
+  it("stays hidden while the plan carries no properties view", async () => {
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(plan());
+    renderPage();
+    await screen.findByTestId("hero-card");
+    expect(screen.queryByTestId("properties-card")).toBeNull();
   });
 });

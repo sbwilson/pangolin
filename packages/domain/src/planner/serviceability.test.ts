@@ -93,6 +93,23 @@ describe("serviceability — commitments and headroom", () => {
     );
   });
 
+  it("subtracts an owned property's extra commitments after the cards (story HB-7 entry 6)", () => {
+    // An old loan repaying 162,500 a month: headroom = 259,336 − 162,500 = 96,836.
+    const result = serviceability({ ...base, extraCommitmentMonthlyCents: 162_500 });
+    expect(result.headroomMonthlyCents).toBe(96_836);
+    expect(result.borrowCents).toBeLessThan(serviceability(base).borrowCents);
+    // Zero and omitted are the bytes the pre-entry-6 callers already answer.
+    expect(serviceability({ ...base, extraCommitmentMonthlyCents: 0 }).headroomMonthlyCents).toBe(
+      259_336,
+    );
+    expect(
+      serviceability({ ...base, extraCommitmentMonthlyCents: undefined }).headroomMonthlyCents,
+    ).toBe(259_336);
+    // Fractional or negative commitments are refused before a cent is computed.
+    expect(() => serviceability({ ...base, extraCommitmentMonthlyCents: 1.5 })).toThrow(RangeError);
+    expect(() => serviceability({ ...base, extraCommitmentMonthlyCents: -1 })).toThrow(RangeError);
+  });
+
   it("holds shared rent at 0 so the rent percent changes no figure", () => {
     // Rent is 0 this entry: the excluded slice is 0 × (100 − 80) ÷ 100 = 0 either way.
     const at80 = serviceability({ ...base, rentIncludedPercent: "80" });

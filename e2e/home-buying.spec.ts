@@ -1,4 +1,5 @@
-// Stories 15.1 + 15.3 (+ HB-8 scenarios, + HB-6 stress card) end to end: the lender-style
+// Stories 15.1 + 15.3 (+ HB-8 scenarios, + HB-6 stress card, + HB-7 owned properties) end to
+// end: the lender-style
 // hero settles from the seeded shared data, a typed fortnightly income recomputes it, an
 // assumption chip moves it, the scenario cards sit side by side answering the API's rows, the
 // rate-stress bars answer the API's stress view, and both partners' plan response bodies are
@@ -40,6 +41,7 @@ interface HomeBuyingBody {
     leftAfterSpendingMonthlyCents: number | null;
     rows: { annualRatePercent: string; leftMonthlyCents: number; isStress: boolean }[];
   };
+  properties?: { id: string; name: string; muted?: boolean; equityCents?: number }[];
 }
 
 async function plan(page: Page, body: Record<string, unknown> = {}): Promise<HomeBuyingBody> {
@@ -254,4 +256,55 @@ test("the stress card answers the API rows and hatches the test-rate bar", async
   } else {
     await expect(page.getByTestId("stress-warning")).toBeVisible();
   }
+});
+
+test("owned properties: Use equity moves the hero and the place line", async ({ page }) => {
+  await signInWithPassword(page, loadAccount());
+  await page.goto("/planning/home-buying");
+  await expect(heroBorrow(page)).toBeVisible();
+
+  // The card arrives with the settled scenario ask (the properties key rides it), listing
+  // the shared properties oldest-first: Kestrel Lane precedes the HB-7 demos.
+  const body = await plan(page, { properties: [] });
+  expect(body.properties).toBeDefined();
+  const names = body.properties!.filter((p) => !("muted" in p)).map((p) => p.name);
+  expect(names).toEqual(["Kestrel Lane", "Hawthorne Street", "Kiama Beach Unit"]);
+  await expect(page.getByTestId("properties-card")).toBeVisible();
+  for (const name of names) {
+    await expect(page.getByTestId("properties-card")).toContainText(name);
+  }
+
+  // Flip Hawthorne Street to Use equity: the walk's figures and the deposit line must match
+  // a direct API ask carrying exactly that choice. Nothing here pins cents — the page and
+  // the API are compared to each other, as every other figure in this spec is.
+  const hawthorne = body.properties!.find((p) => p.name === "Hawthorne Street")!;
+  expect("muted" in hawthorne).toBe(false);
+  await page
+    .getByTestId(`property-entry-${hawthorne.id}`)
+    .getByRole("button", { name: "Use equity" })
+    .click();
+  const picked = await plan(page, {
+    annualRatePercent: body.inputs.annualRatePercent,
+    termYears: body.inputs.termYears,
+    scenarios: [
+      {
+        name: "Today\u2019s rate",
+        annualRatePercent: body.inputs.annualRatePercent,
+        termYears: body.inputs.termYears,
+        properties: [{ id: hawthorne.id, choice: "equity" as const }],
+      },
+    ],
+    properties: [{ id: hawthorne.id, choice: "equity" as const }],
+  });
+  expect(picked.status).toBe("ok");
+  await expect(heroBorrow(page)).toHaveText(WHOLE.format(picked.hero!.borrowCents / 100));
+  await expect(page.getByTestId("deposit-line")).toContainText(
+    WHOLE.format(picked.hero!.placeUpToCents / 100),
+  );
+  // The equity pick's own result line quotes the API's usable equity beside its segment.
+  await expect(page.getByTestId(`property-result-${hawthorne.id}`)).toContainText("Usable equity");
+  const shared = body.properties!.find((p) => p.id === hawthorne.id)!;
+  await expect(page.getByTestId(`property-result-${hawthorne.id}`)).toContainText(
+    WHOLE.format((shared as { equityCents?: number }).equityCents! / 100),
+  );
 });

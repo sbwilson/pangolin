@@ -2376,6 +2376,47 @@ export interface HomeBuyingStressView {
   readonly rows: readonly StressRow[];
 }
 
+/**
+ * One shared property card (story HB-7 entry 6): the whole-property figures behind the
+ * "Properties you already own" card. `equityCents` and `saleProceedsCents` are the ownership
+ * share of each — what reaches the deposit; the client renders them, never recomputes (HB-12).
+ */
+export interface HomeBuyingPropertyCard {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: "investment" | "home";
+  readonly valueCents: number;
+  readonly loanBalanceCents: number;
+  /** Declared weekly rent × 52 ÷ 12; 0 when the row declares none. */
+  readonly rentMonthlyCents: number;
+  /** Σ the value account's owners' shares, basis points — viewer-independent. */
+  readonly shareBp: number;
+  /** The owner names `" & "`-joined; `""` when the account names none. */
+  readonly ownerLabel: string;
+  readonly equityCents: number;
+  readonly sellingCostsCents: number;
+  readonly cgtCents: number;
+  readonly saleProceedsCents: number;
+}
+
+/**
+ * A property the viewer sees but the shared plans do not (story HB-7 entry 6): the muted
+ * "Not in shared plans" card — name only, no figures, and it feeds nothing.
+ */
+export interface HomeBuyingPropertyMuted {
+  readonly id: string;
+  readonly name: string;
+  readonly muted: true;
+}
+
+export type HomeBuyingPropertyView = HomeBuyingPropertyCard | HomeBuyingPropertyMuted;
+
+/** One property's choice on a card (story HB-7 entry 6): fold in the equity, or model the sale. */
+export interface HomeBuyingPropertyChoice {
+  readonly id: string;
+  readonly choice: "equity" | "sell";
+}
+
 /** One compute-only plan: `empty` prompts typed income, `noHeadroom` warns instead of a hero. */
 export interface HomeBuyingPlan {
   readonly asOf: string;
@@ -2396,6 +2437,12 @@ export interface HomeBuyingPlan {
    * carried `scenarios`, like the rows above.
    */
   readonly stress?: HomeBuyingStressView;
+  /**
+   * The "Properties you already own" rows (story HB-7 entry 6): usable shared cards
+   * oldest-first, then the muted "Not in shared plans" entries; present exactly when the
+   * request carried a top-level `properties` key.
+   */
+  readonly properties?: readonly HomeBuyingPropertyView[];
 }
 
 /** One scenario card as the request carries it (story HB-8 entry 4). */
@@ -2404,6 +2451,8 @@ export interface HomeBuyingScenarioInput {
   readonly annualRatePercent: string;
   readonly termYears: number;
   readonly rateVariabilityPercent?: string | undefined;
+  /** This card's own property choices (story HB-7 entry 6); absent picks nothing. */
+  readonly properties?: readonly HomeBuyingPropertyChoice[];
 }
 
 /** The typed overrides of a plan request; empty means ask for the defaults. */
@@ -2423,6 +2472,9 @@ export type HomeBuyingOverrides = Partial<{
   readonly dtiMultiple: string;
   // The scenario cards (story HB-8 entry 4): absent means no rows.
   readonly scenarios: readonly HomeBuyingScenarioInput[];
+  // The active plan's property choices (story HB-7 entry 6): absent answers no `properties`
+  // view at all — the page always sends its (possibly empty) array once the card exists.
+  readonly properties: readonly HomeBuyingPropertyChoice[];
 }>;
 
 /** Asks for one plan (story 15.1); compute-only, refusals throw `ApiError`, nothing is stored. */

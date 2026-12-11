@@ -19,6 +19,19 @@ const accountOf = (key: string): AccountCreatedEvent => {
   return found;
 };
 
+/**
+ * Story HB-7 (entry 6): the home buying planner's demo accounts. None carries transactions —
+ * the balances ride the opening snapshots, which is what keeps the planner's hand-pinned value
+ * and loan figures static.
+ */
+const HB7_NO_TRANSACTIONS = new Set<string>([
+  ACCOUNT_KEYS.equityProperty,
+  ACCOUNT_KEYS.equityLoan,
+  ACCOUNT_KEYS.sellProperty,
+  ACCOUNT_KEYS.sellLoan,
+  ACCOUNT_KEYS.privatePropertyB,
+]);
+
 describe("institutions-and-accounts", () => {
   it("has institutions, and accounts of every cash type and only those", () => {
     expect(of("institution.created").length).toBe(ex["institutions-and-accounts.institutionCount"]);
@@ -40,7 +53,13 @@ describe("institutions-and-accounts", () => {
       "person-b": 4000,
     });
     const priv = accounts.filter((a) => a.isPrivate);
-    expect(priv.map((a) => a.owners.map((o) => o.person))).toEqual([["person-a"], ["person-b"]]);
+    // HB-7: person B's flat adds a second private account to hers — the planner's muted
+    // "Not in shared plans" card needs a property only she can see.
+    expect(priv.map((a) => a.owners.map((o) => o.person))).toEqual([
+      ["person-a"],
+      ["person-b"],
+      ["person-b"],
+    ]);
   });
 });
 
@@ -73,8 +92,11 @@ describe("ledger-transactions", () => {
 
   it("puts transactions in every account, with payees, categories, tags and notes", () => {
     // Story 14.3: the tracer loan now carries ledger history (the repayment/interest pairs
-    // behind the loan detail's Actual line), so every account has transactions.
-    expect(new Set(txns.map((t) => t.account))).toEqual(new Set(Object.values(ACCOUNT_KEYS)));
+    // behind the loan detail's Actual line), so every account has transactions — except the
+    // HB-7 demo assets (entry 6), whose balances ride the opening snapshots untouched.
+    expect(new Set(txns.map((t) => t.account))).toEqual(
+      new Set(Object.values(ACCOUNT_KEYS).filter((k) => !HB7_NO_TRANSACTIONS.has(k))),
+    );
     expect(own.some((t) => t.payee !== undefined)).toBe(true);
     expect(own.some((t) => t.category !== undefined)).toBe(true);
     expect(own.some((t) => t.notes !== undefined)).toBe(true);
@@ -302,8 +324,11 @@ describe("perf profile", () => {
   it("produces exactly 50,000 transactions across the household's accounts", () => {
     expect(perfTxns).toHaveLength(50_000);
     const accountsInPerf = new Set(perfTxns.map((t) => (t as TransactionCreatedEvent).account));
-    // Story 14.3: every account carries activity in either profile, the tracer loan included.
-    expect(accountsInPerf).toEqual(new Set(Object.values(ACCOUNT_KEYS)));
+    // Story 14.3: every account carries activity in either profile, the tracer loan included —
+    // again excepting the HB-7 demo assets, which stay at their opening snapshots.
+    expect(accountsInPerf).toEqual(
+      new Set(Object.values(ACCOUNT_KEYS).filter((k) => !HB7_NO_TRANSACTIONS.has(k))),
+    );
   });
 
   it("serialises identically on every run", () => {

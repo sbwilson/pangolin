@@ -1,14 +1,19 @@
-// `/planning/home-buying` (stories 15.1 + 15.3, HB-8 scenarios): the lender-style borrowing
-// hero on shared data. Every figure is the server's; the web only formats and relays (HB-12) —
+// `/planning/home-buying` (stories 15.1 + 15.3, HB-8 scenarios, HB-7 owned properties): the
+// lender-style borrowing hero on shared data. Every figure is the server's; the web only
+// formats and relays (HB-12) —
 // typed fields, the rate slider, the five assumption chips and the scenario cards post debounced
 // asks, the last plan stays on screen while one is in flight (dimmed to 60%), and a failed
 // recalc keeps the last figures with one plain message. The scenarios (story HB-8 entry 4) are
 // page state only: the selected card's rate/term ride the existing top-level overrides, the
-// `scenarios` array adds the rows the Scenarios card shows. Properties and saved plans are
-// later entries and deliberately absent.
+// `scenarios` array adds the rows the Scenarios card shows, and each card keeps its own
+// property choices (entry 6) — flipping "Use equity | Sell it" moves the selected card's map,
+// which rides the top level as the rate and term do. Saved plans are a later entry and
+// deliberately absent.
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   HomeBuyingOverrides,
+  HomeBuyingPropertyCard,
+  HomeBuyingPropertyChoice,
   HomeBuyingScenarioInput,
   HomeBuyingStressView,
   ScenarioRow,
@@ -92,6 +97,11 @@ interface Scenario {
   term: string;
   /** The last term text that passed the wire bounds. */
   lastTerm: number;
+  /**
+   * This card's own property choices (story HB-7 entry 6): property id → equity or sell.
+   * Page state only — flipping back across scenario switches restores a property's pick.
+   */
+  propertyChoices: Record<string, "equity" | "sell">;
 }
 
 /** Position letters the mockup's discs show: A, B, C. */
@@ -123,6 +133,11 @@ const parseSwing = (text: string): string | undefined => {
   return scenarioVariability(text);
 };
 
+/** The map as the wire carries it (entry 6): picks in insertion order; none picks nothing. */
+function wirePropertyChoices(scenario: Scenario): readonly HomeBuyingPropertyChoice[] {
+  return Object.entries(scenario.propertyChoices).map(([id, choice]) => ({ id, choice }));
+}
+
 /** One card's wire shape: mid-typing junk never travels — the last valid text does. */
 function wireScenario(scenario: Scenario): HomeBuyingScenarioInput {
   const swing = scenarioVariability(scenario.variability);
@@ -131,6 +146,7 @@ function wireScenario(scenario: Scenario): HomeBuyingScenarioInput {
     annualRatePercent: isRateText(scenario.rate) ? scenario.rate : scenario.lastRate,
     termYears: isTermText(scenario.term) ? Number(scenario.term) : scenario.lastTerm,
     ...(swing === undefined ? {} : { rateVariabilityPercent: swing }),
+    properties: wirePropertyChoices(scenario),
   };
 }
 
@@ -151,6 +167,8 @@ function ScenarioCard(props: {
   readonly index: number;
   /** The server's row at this index; undefined while the first scenarios ask is in flight. */
   readonly row: ScenarioRow | undefined;
+  /** This card's property picks (entry 6), caption-ordered by the response's card order. */
+  readonly chosen: readonly { readonly name: string; readonly choice: "equity" | "sell" }[];
   readonly selected: boolean;
   readonly removable: boolean;
   readonly editingName: boolean;
@@ -271,6 +289,11 @@ function ScenarioCard(props: {
             <span>
               {row === undefined ? scenario.term : String(row.termYears)} years
               {swing !== undefined && ` \u00b7 \u00b1${swing}% rate swing`}
+              {/* Entry 6: each of this card's property picks, named the way the card reads. */}
+              {props.chosen.map(
+                (pick) =>
+                  ` \u00b7 ${pick.name}: ${pick.choice === "equity" ? "use equity" : "sell it"}`,
+              )}
             </span>
             <button
               type="button"
@@ -500,6 +523,201 @@ function StressCard(props: {
   );
 }
 
+// ———— "Properties you already own" (story HB-7 entry 6) ————
+// The mockup's `.prop` anatomy: house mark, name, a `seg`-style "Use equity | Sell it" group,
+// the Value/Loan/Rent/Yours dl and one result line per active choice. Every figure is the
+// server's; the page only relays the flip (per scenario) back into the request.
+
+const SEG_OPTION = "px-2.5 py-1 text-xs";
+const SEG_ON = "bg-primary font-semibold text-primary-foreground";
+const SEG_OFF = "bg-background text-foreground";
+
+/** The mockup's house mark. */
+function HouseIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 11l9-7 9 7" />
+      <path d="M5 9.5V20h14V9.5" />
+    </svg>
+  );
+}
+
+/** The muted card's lock. */
+function LockIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="4" y="11" width="16" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+    </svg>
+  );
+}
+
+/**
+ * The mockup's `.seg`: a labelled group with two pressed-until-flipped options, the scenario
+ * disc's idiom. Clicking the lit option clears the pick — a property back to "not in the plan".
+ */
+function PropertySegment(props: {
+  readonly id: string;
+  readonly name: string;
+  readonly choice: "equity" | "sell" | undefined;
+  readonly disabled: boolean;
+  readonly onFlip: (choice: "equity" | "sell") => void;
+}) {
+  const option = (value: "equity" | "sell", label: string) => (
+    <button
+      type="button"
+      disabled={props.disabled}
+      aria-pressed={props.choice === value}
+      onClick={() => props.onFlip(value)}
+      className={cn(
+        SEG_OPTION,
+        props.choice === value ? SEG_ON : SEG_OFF,
+        props.disabled && "cursor-not-allowed opacity-50",
+      )}
+      data-testid={`property-choice-${props.id}-${value}`}
+    >
+      {label}
+    </button>
+  );
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a pill toggle, not a form fieldset
+    <span
+      role="group"
+      aria-label={`${props.name} in this plan`}
+      className="inline-flex overflow-hidden rounded-lg border border-border"
+    >
+      {option("equity", "Use equity")}
+      <span className="w-px bg-border" aria-hidden="true" />
+      {option("sell", "Sell it")}
+    </span>
+  );
+}
+
+const PROPERTY_DT = "text-muted-foreground";
+const PROPERTY_DD = "m-0 text-right font-semibold tabular-nums";
+
+/** One usable shared card: dl of the whole-property figures plus the active choice's result. */
+function PropertyEntry(props: {
+  readonly card: HomeBuyingPropertyCard;
+  readonly choice: "equity" | "sell" | undefined;
+  /** The lender rent chip — the equity line's "counts as income at 80%" echo. */
+  readonly rentIncludedPercent: string;
+  readonly onFlip: (choice: "equity" | "sell") => void;
+}) {
+  const { card, choice } = props;
+  const shareText = `${String(card.shareBp / 100)}%`;
+  return (
+    <div
+      className="rounded-lg border border-border bg-background p-3"
+      data-testid={`property-entry-${card.id}`}
+    >
+      <div className="flex items-center gap-2">
+        <span className="text-muted-foreground">
+          <HouseIcon />
+        </span>
+        <b className="text-sm">{card.name}</b>
+        <span className="ml-auto">
+          <PropertySegment
+            id={card.id}
+            name={card.name}
+            choice={choice}
+            disabled={false}
+            onFlip={props.onFlip}
+          />
+        </span>
+      </div>
+      <dl className="m-0 mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+        <dt className={PROPERTY_DT}>Value</dt>
+        <dd className={PROPERTY_DD}>{formatWholeDollars(card.valueCents)}</dd>
+        <dt className={PROPERTY_DT}>Loan</dt>
+        <dd className={PROPERTY_DD}>{formatWholeDollars(card.loanBalanceCents)}</dd>
+        <dt className={PROPERTY_DT}>Rent</dt>
+        <dd className={PROPERTY_DD}>
+          {card.rentMonthlyCents === 0
+            ? "\u2014"
+            : `${formatWholeDollars(card.rentMonthlyCents)} / mo`}
+        </dd>
+        <dt className={PROPERTY_DT}>Yours</dt>
+        <dd className={PROPERTY_DD}>
+          {card.ownerLabel === "" ? shareText : `${card.ownerLabel} ${shareText}`}
+        </dd>
+      </dl>
+      {choice === "equity" && (
+        <p
+          className="m-0 mt-2.5 text-xs text-muted-foreground"
+          data-testid={`property-result-${card.id}`}
+        >
+          Usable equity <b className="text-foreground">{formatWholeDollars(card.equityCents)}</b>{" "}
+          (80% of value, less the loan) goes to the deposit. Rent counts as income at{" "}
+          {props.rentIncludedPercent}%.
+        </p>
+      )}
+      {choice === "sell" && (
+        <div
+          className="mt-2.5 text-xs text-muted-foreground"
+          data-testid={`property-result-${card.id}`}
+        >
+          <p className="m-0">
+            About <b className="text-foreground">{formatWholeDollars(card.saleProceedsCents)}</b> to
+            the deposit; rent and repayments drop out.
+          </p>
+          <p className="m-0 mt-0.5">
+            After 2.5% selling costs ({formatWholeDollars(card.sellingCostsCents)}) and a CGT
+            estimate ({formatWholeDollars(card.cgtCents)}) &#8212; estimate, not tax advice.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The muted "Not in shared plans" entry: a name, a lock, and controls that do nothing. */
+function MutedPropertyEntry(props: { readonly id: string; readonly name: string }) {
+  return (
+    <div
+      className="rounded-lg border border-dashed border-border bg-background p-3 opacity-70"
+      data-testid={`property-muted-${props.id}`}
+    >
+      <div className="flex items-center gap-2">
+        <span className="text-muted-foreground">
+          <LockIcon />
+        </span>
+        <b className="text-sm">{props.name}</b>
+        <span className="text-xs text-muted-foreground">Not in shared plans</span>
+        <span className="ml-auto">
+          <PropertySegment
+            id={props.id}
+            name={props.name}
+            choice={undefined}
+            disabled
+            onFlip={() => undefined}
+          />
+        </span>
+      </div>
+    </div>
+  );
+}
+
 // The "Lender-style estimate" card's assumptions row (story 15.3). The mockup's `.achip`
 // anatomy (:188-193): label, value, pencil; a 6px primary dot and a reset link once a value
 // differs from its default, and a row-end "Reset all". Inline class constants — the house
@@ -696,6 +914,17 @@ export function HomeBuyingPage() {
   );
   const selected = scenarios[selectedIndex];
 
+  /** Entry-6 captions: a card's picks, named in the response's card order (muted rows aside). */
+  const chosenFor = (scenario: Scenario) => {
+    const picks: { name: string; choice: "equity" | "sell" }[] = [];
+    for (const view of plan?.properties ?? []) {
+      if ("muted" in view) continue;
+      const choice = scenario.propertyChoices[view.id];
+      if (choice !== undefined) picks.push({ name: view.name, choice });
+    }
+    return picks;
+  };
+
   // The request (Design Notes): the selected card's rate and term ride the existing top-level
   // overrides — the hero path from 15.1 is untouched — and the array only adds the rows. A
   // stale pre-seed `fields` entry loses to the explicit keys below.
@@ -709,6 +938,9 @@ export function HomeBuyingPage() {
       annualRatePercent: chosen.annualRatePercent,
       termYears: chosen.termYears,
       scenarios: wire,
+      // The active card's property choices ride the top level (entry 6) — like the rate and
+      // term do — and the key's presence is what answers the `properties` view at all.
+      properties: chosen.properties ?? [],
     };
   }, [fields, chipEdits, scenarios, selectedIndex]);
   const state = useHomeBuying(overrides);
@@ -730,6 +962,7 @@ export function HomeBuyingPage() {
         variability: "",
         term,
         lastTerm: plan.inputs.termYears,
+        propertyChoices: {},
       },
     ]);
     setSelectedId(id);
@@ -774,9 +1007,28 @@ export function HomeBuyingPage() {
       const source = before.find((s) => s.id === selectedId) ?? before[before.length - 1];
       if (source === undefined) return before;
       const letter = SCENARIO_LETTERS[before.length] ?? String(before.length + 1);
-      return [...before, { ...source, id, name: letter }];
+      return [
+        ...before,
+        { ...source, id, name: letter, propertyChoices: { ...source.propertyChoices } },
+      ];
     });
     setSelectedId(id);
+  };
+
+  /**
+   * Flip a property on the SELECTED card (entry 6): the pick belongs to that scenario alone,
+   * so switching cards switches the card's choices too. Clicking the lit option clears the pick.
+   */
+  const flipProperty = (propertyId: string, choice: "equity" | "sell") => {
+    setScenarios((before) =>
+      before.map((s) => {
+        if (s.id !== selectedId) return s;
+        const next = { ...s.propertyChoices };
+        if (next[propertyId] === choice) delete next[propertyId];
+        else next[propertyId] = choice;
+        return { ...s, propertyChoices: next };
+      }),
+    );
   };
 
   const removeScenario = (id: string) => {
@@ -1209,6 +1461,7 @@ export function HomeBuyingPage() {
                 scenario={scenario}
                 index={index}
                 row={plan?.scenarios?.[index]}
+                chosen={chosenFor(scenario)}
                 selected={scenario.id === selectedId}
                 removable={scenarios.length > 1}
                 editingName={editingNameId === scenario.id}
@@ -1259,6 +1512,38 @@ export function HomeBuyingPage() {
               <span>Add scenario</span>
               {scenarios.length >= 3 && <span className="text-[10px]">Three at most</span>}
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* "Properties you already own" (story HB-7 entry 6): one .prop card per shared
+          property, oldest-first, then the muted "Not in shared plans" rows. The segment per
+          card flips THAT scenario's pick — the selected card's map rides the top level, so
+          the big number follows the flip. The view arrives exactly when the request carries
+          the key, i.e. once the scenario cards exist. */}
+      {plan?.properties !== undefined && plan.properties.length > 0 && (
+        <div
+          className="mt-4 rounded-xl border border-border bg-card p-4"
+          data-testid="properties-card"
+        >
+          <h3 className="m-0 text-sm font-semibold">Properties you already own</h3>
+          <p className="m-0 mt-1 text-xs text-muted-foreground">
+            Use the equity or model selling. The big number updates as you flip.
+          </p>
+          <div className="mt-3 grid grid-cols-1 gap-3">
+            {plan.properties.map((view) =>
+              "muted" in view ? (
+                <MutedPropertyEntry key={view.id} id={view.id} name={view.name} />
+              ) : (
+                <PropertyEntry
+                  key={view.id}
+                  card={view}
+                  choice={selected?.propertyChoices[view.id]}
+                  rentIncludedPercent={lender?.rentIncludedPercent ?? "80"}
+                  onFlip={(choice) => flipProperty(view.id, choice)}
+                />
+              ),
+            )}
           </div>
         </div>
       )}

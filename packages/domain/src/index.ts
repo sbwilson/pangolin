@@ -49,6 +49,15 @@ export {
   repaymentFor,
 } from "./planner/borrowing-power.ts";
 export {
+  capitalGainTaxCents,
+  monthlyRentCents,
+  monthlyRepaymentCents,
+  saleProceedsCents,
+  scaleByShare,
+  sellingCostsCents,
+  usableEquityCents,
+} from "./planner/property-choice.ts";
+export {
   type LivingCostSource,
   SERVICEABILITY_DEFAULTS,
   type ServiceabilityInput,

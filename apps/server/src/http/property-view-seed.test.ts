@@ -125,10 +125,16 @@ const loanId = () => accountIdByName("Investment property loan");
 const privateAId = () => accountIdByName("Person A private");
 
 describe("GET /api/properties on the seeded world", () => {
-  it("answers A the Kestrel Lane card with the seed's figures", async () => {
+  it("answers A the Kestrel Lane card with the seed's figures, plus the HB-7 demos", async () => {
     const { status, body } = await get("/api/properties");
     expect(status).toBe(200);
-    expect(body.cards).toHaveLength(1);
+    // HB-7 (entry 6) adds Hawthorne Street and the Kiama Beach Unit, created after Kestrel,
+    // so the list stays oldest-first. Person B's private Newtown Flat is nobody else's card.
+    expect(body.cards.map((c: any) => c.property.name)).toEqual([
+      "Kestrel Lane",
+      "Hawthorne Street",
+      "Kiama Beach Unit",
+    ]);
     expect(body.cards[0]).toMatchObject({
       property: {
         name: "Kestrel Lane",
@@ -151,11 +157,25 @@ describe("GET /api/properties on the seeded world", () => {
     });
   });
 
-  it("answers B the same card: the property is shared, and A's private accounts hold no property", async () => {
+  it("answers B the shared cards plus her own private flat, with her share line where it differs", async () => {
     const asA = await get("/api/properties");
     const asB = await get("/api/properties", "user-b");
     expect(asB.status).toBe(200);
-    expect(asB.body).toEqual(asA.body);
+    // HB-7 (entry 6): the shared cards read alike, except where B's ownership share is neither
+    // 0 % nor 100 % — the Kiama unit is half hers, a share line the property view has always
+    // shown per viewer — and she alone also sees her private Newtown Flat.
+    const card = (body: any, name: string) => body.cards.find((c: any) => c.property.name === name);
+    expect(asB.body.cards.map((c: any) => c.property.name)).toEqual([
+      "Kestrel Lane",
+      "Hawthorne Street",
+      "Kiama Beach Unit",
+      "Newtown Flat",
+    ]);
+    expect(card(asB.body, "Kestrel Lane")).toEqual(card(asA.body, "Kestrel Lane"));
+    expect(card(asB.body, "Hawthorne Street")).toEqual(card(asA.body, "Hawthorne Street"));
+    expect(card(asB.body, "Kiama Beach Unit").viewerShareBp).toBe(5000);
+    expect(card(asA.body, "Kiama Beach Unit").viewerShareBp).toBe(5000);
+    expect(card(asB.body, "Newtown Flat").valueCents).toBe(45_000_000);
   });
 });
 

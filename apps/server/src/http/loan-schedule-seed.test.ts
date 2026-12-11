@@ -160,15 +160,18 @@ describe("GET /api/accounts/:id/loan-schedule on the seeded world", () => {
 
   it("seeds terms on exactly the tracer loan and the investment loan", () => {
     // The plan's manual check: only loans carry terms; "Joint home loan" does not. Story 14.7
-    // adds the second loan, in monthly cadence.
+    // adds the second loan, in monthly cadence. Story HB-7 (entry 6) adds the two rate-less
+    // demo loans the home buying planner rides.
     const rows = db
       .prepare(
         "SELECT a.name, t.repayment_cadence FROM loan_terms t JOIN account a ON a.id = t.account_id ORDER BY a.name",
       )
       .all();
     expect(rows).toEqual([
+      { name: "Equity demo loan", repayment_cadence: "monthly" },
       { name: "Fortnightly home loan", repayment_cadence: "fortnightly" },
       { name: "Investment property loan", repayment_cadence: "monthly" },
+      { name: "Sale demo loan", repayment_cadence: "monthly" },
     ]);
   });
 
@@ -284,11 +287,12 @@ describe("GET /api/accounts/:id/loan-schedule on the seeded world", () => {
       db.prepare("SELECT count(*) AS n FROM audit_log WHERE entity = ?").get(entity) as {
         n: number;
       };
-    // One terms row per seeded loan (story 14.1's tracer, story 14.7's investment loan), and
-    // two rate changes on each: the tracer's start-and-today pair, and the investment loan's
-    // 6.20% at `startOn` plus its 6.70% change (story 14.8 adds the starting row, so the
-    // schedule projection matches the entered statements).
-    expect(count("loan_terms").n).toBe(2);
+    // One terms row per seeded loan (story 14.1's tracer, story 14.7's investment loan and the
+    // HB-7 demo pair), and two rate changes on each of the first two: the tracer's
+    // start-and-today pair, and the investment loan's 6.20% at `startOn` plus its 6.70% change
+    // (story 14.8 adds the starting row, so the schedule projection matches the entered
+    // statements). The HB-7 demo loans deliberately carry no rate series at all.
+    expect(count("loan_terms").n).toBe(4);
     expect(count("loan_rate_change").n).toBe(4);
   });
 });

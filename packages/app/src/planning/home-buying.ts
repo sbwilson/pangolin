@@ -1,17 +1,26 @@
 // `planning.homeBuying` (story 15.1 + 15.3, home-buying.md): the lender-style borrowing hero,
 // built only from data both partners see. Every read goes through the shared scope (AD-28) —
 // live non-private accounts, the both-partners intersection — so the two people get
-// byte-identical figures whatever private data either holds. Compute-only (HB-11): nothing here
-// persists or audits. All money is integer cents and every rate a decimal string (AD-13); the
-// maths is the pure `domain/planner` rules, and the web never sums a thing (HB-12).
+// byte-identical figures whatever private data either holds. The entry-6 `properties` view is
+// the one fenced exception: its muted "Not in shared plans" cards are viewer-dependent, and
+// every figure and shared card stays byte-identical. Compute-only (HB-11): nothing here persists
+// or audits. All money is integer cents and every rate a decimal string (AD-13); the maths is
+// the pure `domain/planner` rules, and the web never sums a thing (HB-12).
 import {
   borrowingPower,
+  capitalGainTaxCents,
   fortnightlyToMonthlyCents,
+  monthlyRentCents,
+  monthlyRepaymentCents,
   monthlyToFortnightlyCents,
   repaymentFor,
   SERVICEABILITY_DEFAULTS,
   type ServiceabilityResult,
+  saleProceedsCents,
+  scaleByShare,
+  sellingCostsCents,
   serviceability,
+  usableEquityCents,
 } from "@pangolin/domain";
 import { Decimal } from "@pangolin/shared";
 import { parseFyConfigValue } from "@pangolin/shared/fy-config";
@@ -20,6 +29,7 @@ import { Temporal } from "@pangolin/shared/temporal";
 import { z } from "zod";
 import type { UseCaseContext } from "../context.ts";
 import { AppError, parseInput } from "../errors.ts";
+import { idInput } from "../inputs.ts";
 import { ratePercentInput } from "../loans/loan-terms.ts";
 import { resolvePayCalendar } from "./pay-calendar.ts";
 
@@ -47,9 +57,31 @@ function boundedPercent(min: string, max: string) {
 }
 
 /**
+ * One property's choice on a card (story HB-7 entry 6): fold in the equity or model the sale.
+ * The id is an id-shaped string; an id the planner cannot list simply names nothing and feeds
+ * nothing — only a malformed body (bad id shape, unknown choice key) answers 400.
+ */
+const propertyChoiceInput = z
+  .object({
+    /** The property id, as `properties.listVisible` answers it. */
+    id: idInput,
+    /** Use the equity as deposit money, or sell and bank the proceeds. */
+    choice: z.union([z.literal("equity"), z.literal("sell")]),
+  })
+  .strict();
+
+/**
+ * The property choices (story HB-7 entry 6): at most one per property — a repeated id keeps its
+ * last choice. Order carries no meaning; the view lists properties oldest-first regardless.
+ */
+const propertyChoicesInput = z.array(propertyChoiceInput);
+
+/**
  * One named scenario (story HB-8 entry 4): the rate, term and variability a card holds. The
  * rate is bounded to 0–100 % — the plan's matrix makes a "101" % a refusal, not a figure; the
  * variability is the epic decision of 2026-12-02's typed field beside the rate, 0–10 pp.
+ * `properties` (entry 6) are this card's own choices: an absent array picks nothing, and the
+ * row re-runs the lender walk with nothing — the hero follows the top-level choices instead.
  */
 const homeBuyingScenarioInput = z
   .object({
@@ -61,6 +93,8 @@ const homeBuyingScenarioInput = z
     termYears: z.int().min(1).max(50),
     /** Rate variability in percentage points, 0–10 — carried and echoed, inert this entry. */
     rateVariabilityPercent: boundedPercent("0", "10").optional(),
+    /** This scenario's own property choices (story HB-7 entry 6). */
+    properties: propertyChoicesInput.optional(),
   })
   .strict();
 
@@ -96,6 +130,9 @@ export const homeBuyingInput = z
     // The named scenarios (story HB-8 entry 4): additive — they drive only the response rows;
     // the hero still rides the selected scenario's top-level `annualRatePercent`/`termYears`.
     scenarios: z.array(homeBuyingScenarioInput).min(1).max(3).optional(),
+    // The active scenario's property choices (story HB-7 entry 6): additive — the key's presence
+    // gates the `properties` response view, and its choices move the hero's walk and place line.
+    properties: propertyChoicesInput.optional(),
   })
   .strict();
 export type HomeBuyingInput = z.input<typeof homeBuyingInput>;
@@ -210,6 +247,49 @@ export interface HomeBuyingStressView {
   readonly rows: readonly StressRow[];
 }
 
+/**
+ * One shared property card (story HB-7 entry 6): the whole-property figures behind the
+ * "Properties you already own" card. `equityCents` and `saleProceedsCents` are the viewer's
+ * OWNERSHIP SHARE of each figure — what would actually reach the deposit — so both partners see
+ * identical bytes (AD-28); the raw 80%/100% workings stay server-side.
+ */
+export interface HomeBuyingPropertyCard {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: "investment" | "home";
+  /** The value account's latest valuation snapshot dated on or before today, whole cents. */
+  readonly valueCents: number;
+  /** What the loan owes today, positive cents (liabilities are stored negative, like 14.8). */
+  readonly loanBalanceCents: number;
+  /** Declared weekly rent × 52 ÷ 12, monthly cents; 0 when the row declares none. */
+  readonly rentMonthlyCents: number;
+  /** Σ `account_owner.shareBp` on the value account — viewer-independent. */
+  readonly shareBp: number;
+  /** The value account's owner names, `" & "`-joined; `""` when the account names none. */
+  readonly ownerLabel: string;
+  /** Share × `max(0, value × 80 % − loan)` — the equity choice's deposit addition. */
+  readonly equityCents: number;
+  /** 2.5 % of value — the sell caption's selling-cost figure, whole-property. */
+  readonly sellingCostsCents: number;
+  /** The CGT estimate on selling (estimate, not tax advice), whole-property. */
+  readonly cgtCents: number;
+  /** Share × `max(0, value − selling costs − loan − CGT)` — the sell choice's addition. */
+  readonly saleProceedsCents: number;
+}
+
+/**
+ * A property the viewer can see but the household's shared scope cannot (story HB-7 entry 6):
+ * the muted "Not in shared plans" card. Name only — no figures — and it feeds nothing. This is
+ * the only viewer-dependent content in the whole response.
+ */
+export interface HomeBuyingPropertyMuted {
+  readonly id: string;
+  readonly name: string;
+  readonly muted: true;
+}
+
+export type HomeBuyingPropertyView = HomeBuyingPropertyCard | HomeBuyingPropertyMuted;
+
 export interface HomeBuyingPlan {
   /** `YYYY-MM-DD`: today by the clock. */
   readonly asOf: string;
@@ -237,6 +317,12 @@ export interface HomeBuyingPlan {
    * same bytes as before this view existed.
    */
   readonly stress?: HomeBuyingStressView;
+  /**
+   * The "Properties you already own" rows (story HB-7 entry 6): the usable shared cards
+   * oldest-first, then the muted "Not in shared plans" entries. Present exactly when the request
+   * carried a top-level `properties` key — a body without it answers the 15.1–15.5 bytes.
+   */
+  readonly properties?: readonly HomeBuyingPropertyView[];
 }
 
 /** The monthly figure from shared pay anchors: each net annualised (fortnightly ×26, monthly
@@ -273,6 +359,116 @@ function annualGrossIncomeCents(
     );
   }
   return annualIncomeCents.toNumber();
+}
+
+/**
+ * What the entry-6 reads gathered for one usable shared property — raw rows, before the pure
+ * figures are folded. `loanBalanceCents` is already positive (owed) and `repaymentMonthlyCents`
+ * already cadence-normalised; 0 when the loan names no terms.
+ */
+interface SharedPropertyFacts {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: "investment" | "home";
+  readonly weeklyRentCents: number | null;
+  readonly purchasePriceCents: number | null;
+  readonly costBaseAdjustmentsCents: number | null;
+  readonly purchasedOn: string | null;
+  readonly valueCents: number;
+  readonly loanBalanceCents: number;
+  readonly shareBp: number;
+  readonly ownerLabel: string;
+  readonly repaymentMonthlyCents: number;
+}
+
+/** `asOf` strictly after `purchasedOn` + 1 year; false when the row names no purchase date. */
+function heldOver12Months(purchasedOn: string | null, asOf: Temporal.PlainDate): boolean {
+  if (purchasedOn === null) return false;
+  return (
+    Temporal.PlainDate.compare(asOf, Temporal.PlainDate.from(purchasedOn).add({ years: 1 })) > 0
+  );
+}
+
+/** The last choice wins per id; unknown ids simply never name a usable property. */
+function choicesById(
+  choices: readonly { readonly id: string; readonly choice: "equity" | "sell" }[] | undefined,
+): Map<string, "equity" | "sell"> {
+  const map = new Map<string, "equity" | "sell">();
+  for (const choice of choices ?? []) map.set(choice.id, choice.choice);
+  return map;
+}
+
+/** The pure card figures from one fact row (the reads gathered the raw cents). */
+function propertyCard(
+  fact: SharedPropertyFacts,
+  cgtRatePercent: string,
+  asOf: Temporal.PlainDate,
+): HomeBuyingPropertyCard {
+  const cgtCents = capitalGainTaxCents({
+    valueCents: fact.valueCents,
+    costBaseCents: (fact.purchasePriceCents ?? 0) + (fact.costBaseAdjustmentsCents ?? 0),
+    heldOver12Months: heldOver12Months(fact.purchasedOn, asOf),
+    ratePercent: cgtRatePercent,
+    kind: fact.kind,
+  });
+  return {
+    id: fact.id,
+    name: fact.name,
+    kind: fact.kind,
+    valueCents: fact.valueCents,
+    loanBalanceCents: fact.loanBalanceCents,
+    rentMonthlyCents: fact.weeklyRentCents === null ? 0 : monthlyRentCents(fact.weeklyRentCents),
+    shareBp: fact.shareBp,
+    ownerLabel: fact.ownerLabel,
+    equityCents: scaleByShare(
+      usableEquityCents(fact.valueCents, fact.loanBalanceCents),
+      fact.shareBp,
+    ),
+    sellingCostsCents: sellingCostsCents(fact.valueCents),
+    cgtCents,
+    saleProceedsCents: scaleByShare(
+      saleProceedsCents({
+        valueCents: fact.valueCents,
+        loanBalanceCents: fact.loanBalanceCents,
+        cgtCents,
+      }),
+      fact.shareBp,
+    ),
+  };
+}
+
+/** What one set of choices does to a lender walk: the income it adds, the commitments it adds
+ *  (equity picks only — a sale drops both) and the deposit money it contributes. */
+interface PropertyChoiceEffect {
+  readonly rentIncomeMonthlyCents: number;
+  readonly extraCommitmentMonthlyCents: number;
+  readonly depositContributionCents: number;
+}
+
+/** Fold the chosen properties — equity adds share-scaled rent, the loan's full normalised
+ *  repayment and the share-scaled usable equity; sell adds only the share-scaled proceeds.
+ *  Choices for properties outside the usable shared set feed nothing (the plan's matrix). */
+function choiceEffect(
+  choices: Map<string, "equity" | "sell">,
+  facts: readonly SharedPropertyFacts[],
+  cards: readonly HomeBuyingPropertyCard[],
+): PropertyChoiceEffect {
+  let rentIncomeMonthlyCents = 0;
+  let extraCommitmentMonthlyCents = 0;
+  let depositContributionCents = 0;
+  for (const [index, fact] of facts.entries()) {
+    const choice = choices.get(fact.id);
+    if (choice === undefined) continue;
+    const card = cards[index] as HomeBuyingPropertyCard;
+    if (choice === "sell") {
+      depositContributionCents += card.saleProceedsCents;
+      continue;
+    }
+    rentIncomeMonthlyCents += scaleByShare(card.rentMonthlyCents, fact.shareBp);
+    extraCommitmentMonthlyCents += fact.repaymentMonthlyCents;
+    depositContributionCents += card.equityCents;
+  }
+  return { rentIncomeMonthlyCents, extraCommitmentMonthlyCents, depositContributionCents };
 }
 
 /**
@@ -355,6 +551,72 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
     const hemRow = repos.fyConfig.get(fyYear, "hem");
     const hemValue = hemRow === undefined ? undefined : parseFyConfigValue("hem", hemRow.valueJson);
     const hemAnnualCents = typeof hemValue === "number" ? hemValue : null;
+    // The current FY's CGT estimate rate — a decimal-string percent, "0" while unset (the
+    // sell figure is an estimate the page labels "not tax advice").
+    const cgtRow = repos.fyConfig.get(fyYear, "cgt_estimate_rate");
+    const cgtValue =
+      cgtRow === undefined ? undefined : parseFyConfigValue("cgt_estimate_rate", cgtRow.valueJson);
+    const cgtRatePercent = typeof cgtValue === "string" ? cgtValue : "0";
+    // The owned properties (story HB-7 entry 6): what the viewer can see, gated against the
+    // shared set exactly as `visibleProperty` scopes them (AD-22) — shared iff the value account
+    // and, when set, the loan account both sit in `listShared`. A shared property lists as a
+    // card only when the value account holds a valuation snapshot dated on or before today AND
+    // the loan has a balance snapshot (spec: "both are needed"); a property outside the shared
+    // set becomes a muted entry that carries its name and nothing else.
+    const sharedPropertyFacts: SharedPropertyFacts[] = [];
+    const mutedProperties: { id: string; name: string }[] = [];
+    const people = new Map(repos.person.listActive().map((p) => [p.id as string, p.displayName]));
+    for (const property of repos.properties.listVisible(viewer)) {
+      if (
+        !sharedIds.has(property.valueAccountId) ||
+        (property.loanAccountId !== null && !sharedIds.has(property.loanAccountId))
+      ) {
+        mutedProperties.push({ id: property.id as string, name: property.name });
+        continue;
+      }
+      if (property.loanAccountId === null) continue;
+      // The valuation reads the snapshot's own cents (figures.ts AD-19 — rent posted after it
+      // is cash flow, not a revaluation); the loan reads `balanceAsOf` and flips sign, the same
+      // "liabilities are stored negative" convention as the 14.8 figures.
+      const valuation = repos.balanceSnapshots
+        .listVisible(viewer, property.valueAccountId)
+        .find((snapshot) => snapshot.asOf <= todayStr);
+      if (valuation === undefined) continue;
+      const hasLoanSnapshot = repos.balanceSnapshots
+        .listVisible(viewer, property.loanAccountId)
+        .some((snapshot) => snapshot.asOf <= todayStr);
+      if (!hasLoanSnapshot) continue;
+      const loanOwedCents = Math.max(
+        0,
+        -(repos.balanceSnapshots.balanceAsOf(viewer, property.loanAccountId, todayStr) ?? 0),
+      );
+      // Share = Σ owners' shareBp on the value account, sorted for a partner-independent string.
+      const owners = repos.accounts
+        .owners(property.valueAccountId)
+        .slice()
+        .sort((x, y) => (x.personId < y.personId ? -1 : 1));
+      const terms = repos.loans.findTerms(property.loanAccountId);
+      sharedPropertyFacts.push({
+        id: property.id as string,
+        name: property.name,
+        kind: property.kind,
+        weeklyRentCents: property.weeklyRentCents,
+        purchasePriceCents: property.purchasePriceCents,
+        costBaseAdjustmentsCents: property.costBaseAdjustmentsCents,
+        purchasedOn: property.purchasedOn,
+        valueCents: valuation.balanceCents,
+        loanBalanceCents: loanOwedCents,
+        shareBp: owners.reduce((sum, owner) => sum + owner.shareBp, 0),
+        ownerLabel: owners
+          .map((owner) => people.get(owner.personId) ?? "")
+          .filter((name) => name !== "")
+          .join(" & "),
+        repaymentMonthlyCents:
+          terms === undefined
+            ? 0
+            : monthlyRepaymentCents(terms.repaymentCents, terms.repaymentCadence),
+      });
+    }
     return {
       anchors,
       householdAnchor,
@@ -366,12 +628,25 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
       sharedRate,
       sharedCardLimitsCents,
       hemAnnualCents,
+      cgtRatePercent,
+      sharedPropertyFacts,
+      mutedProperties,
     };
   });
 
   // Resolved inputs: typed beats pulled, and the tag records which it was. A null figure has no
   // tag — nothing was measured and nothing was typed, so the page shows a blank field.
   // No usable pay anchor and no typed figure leaves the take-home null — the empty planner.
+  // The entry-6 cards and the top-level choices fold once here: the hero's walk and place line
+  // below carry their effects.
+  const propertyCards = reads.sharedPropertyFacts.map((fact) =>
+    propertyCard(fact, reads.cgtRatePercent, today),
+  );
+  const heroEffect = choiceEffect(
+    choicesById(parsed.properties),
+    reads.sharedPropertyFacts,
+    propertyCards,
+  );
   let takeHomeMonthlyCents: number | null;
   let takeHomeTag: HomeBuyingSource | null;
   if (parsed.takeHomeFortnightlyCents !== undefined) {
@@ -467,12 +742,17 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
     }).borrowCents;
     lender = {
       ...serviceability({
-        takeHomeMonthlyCents,
+        // The entry-6 walk wiring (Design Notes): the equity picks' rent enters take-home and is
+        // declared as shared rent, so the frozen 15.3 headroom deducts the excluded (100 − rent%)
+        // slice and lands net +rentIncluded% × rent × share. The picked loans' repayments join
+        // the commitments beside the cards. Left-for-actual-life below stays the pay-anchor
+        // figure (HB-5): rent moves the walk, not what the household spends from.
+        takeHomeMonthlyCents: takeHomeMonthlyCents + heroEffect.rentIncomeMonthlyCents,
         usualSpendingMonthlyCents: usualSpendingMonthlyCents ?? 0,
         hemAnnualCents: reads.hemAnnualCents,
         sharedCardLimitsCents: reads.sharedCardLimitsCents,
-        // No shared rental income exists yet — entry 6 wires it, and the rent chip rides at 0.
-        sharedRentMonthlyCents: 0,
+        sharedRentMonthlyCents: heroEffect.rentIncomeMonthlyCents,
+        extraCommitmentMonthlyCents: heroEffect.extraCommitmentMonthlyCents,
         // The DTI base is the anchors' gross, never the typed take-home: typing an income
         // changes what the household spends from, not what the ATO figures say it earns.
         annualGrossIncomeCents: annualGrossIncomeCents(reads.anchors),
@@ -506,7 +786,9 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
         repaymentFortnightlyCents: monthlyToFortnightlyCents(repaymentMonthlyCents),
         leftForActualLifeFortnightlyCents: monthlyToFortnightlyCents(leftForActualLifeMonthlyCents),
         leftForActualLifeMonthlyCents,
-        placeUpToCents: heroBorrowCents + (depositCents ?? 0),
+        // The "place up to about $X": hero borrow, deposit, plus the entry-6 choices' equity or
+        // sale proceeds (each already clamped ≥ 0 — an underwater property never shrinks it).
+        placeUpToCents: heroBorrowCents + (depositCents ?? 0) + heroEffect.depositContributionCents,
       };
     }
   }
@@ -531,17 +813,24 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
   let scenarioRows: ScenarioRow[] | undefined;
   if (parsed.scenarios !== undefined) {
     scenarioRows = parsed.scenarios.map((scenario) => {
+      // Each card's own property choices (entry 6): an absent array picks nothing, and the row
+      // walks with no rent and no extra commitments — the hero follows the top-level instead.
+      const scenarioEffect = choiceEffect(
+        choicesById(scenario.properties),
+        reads.sharedPropertyFacts,
+        propertyCards,
+      );
       const scenarioTermMonths = scenario.termYears * 12;
       const scenarioBorrowCents =
         takeHomeMonthlyCents === null
           ? 0
           : serviceability({
-              takeHomeMonthlyCents,
+              takeHomeMonthlyCents: takeHomeMonthlyCents + scenarioEffect.rentIncomeMonthlyCents,
               usualSpendingMonthlyCents: usualSpendingMonthlyCents ?? 0,
               hemAnnualCents: reads.hemAnnualCents,
               sharedCardLimitsCents: reads.sharedCardLimitsCents,
-              // Shared rent is entry 6's story — 0 here, exactly as in the hero call.
-              sharedRentMonthlyCents: 0,
+              sharedRentMonthlyCents: scenarioEffect.rentIncomeMonthlyCents,
+              extraCommitmentMonthlyCents: scenarioEffect.extraCommitmentMonthlyCents,
               annualGrossIncomeCents: annualGrossIncomeCents(reads.anchors),
               annualRatePercent: scenario.annualRatePercent,
               termMonths: scenarioTermMonths,
@@ -666,5 +955,22 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
     nextPayDate,
     ...(scenarioRows === undefined ? {} : { scenarios: scenarioRows }),
     ...(stress === undefined ? {} : { stress }),
+    // The properties view (entry 6) is gated on the request key exactly like the scenario rows:
+    // usable shared cards oldest-first, then the muted "Not in shared plans" entries — the only
+    // viewer-dependent content in the response (HB-7).
+    ...(parsed.properties === undefined
+      ? {}
+      : {
+          properties: [
+            ...propertyCards,
+            ...reads.mutedProperties.map(
+              (p): HomeBuyingPropertyMuted => ({
+                id: p.id,
+                name: p.name,
+                muted: true,
+              }),
+            ),
+          ],
+        }),
   };
 }

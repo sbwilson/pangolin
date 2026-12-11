@@ -24,6 +24,17 @@ export const ACCOUNT_KEYS = {
   /** Story 14.7: the investment property's value account and its dedicated home loan. */
   investmentProperty: "investment-property",
   investmentLoan: "investment-loan",
+  /**
+   * Story HB-7 (entry 6): the owned properties the home buying planner demos — an equity story
+   * (half owned, rent and a loan), a sale story (wholly owned, a capital gain held past a year)
+   * and one flat whose value account is private to person B. Balances ride the opening snapshots
+   * unchanged: no transactions touch these accounts.
+   */
+  equityProperty: "equity-demo-value",
+  equityLoan: "equity-demo-loan",
+  sellProperty: "sell-demo-value",
+  sellLoan: "sell-demo-loan",
+  privatePropertyB: "person-b-property-value",
 } as const;
 
 /** Each account's balance on the day before the window opens (AD-12: loans and cards negative). */
@@ -42,6 +53,13 @@ export const OPENING_CENTS: Readonly<Record<string, number>> = {
   // costs; the loan opens at the drawn amount and walks with its repayment/interest pairs.
   [ACCOUNT_KEYS.investmentProperty]: 84_000_000,
   [ACCOUNT_KEYS.investmentLoan]: -54_000_000,
+  // Story HB-7 (entry 6): owned properties with no transactions — every snapshot reads the
+  // opening. The value accounts hold the valuation; the loans sit owed (negative, AD-12).
+  [ACCOUNT_KEYS.equityProperty]: 78_000_000,
+  [ACCOUNT_KEYS.equityLoan]: -42_000_000,
+  [ACCOUNT_KEYS.sellProperty]: 65_000_000,
+  [ACCOUNT_KEYS.sellLoan]: -30_000_000,
+  [ACCOUNT_KEYS.privatePropertyB]: 45_000_000,
 };
 
 export const cat = (group: string, name: string): CategoryRef => ({ group, name });

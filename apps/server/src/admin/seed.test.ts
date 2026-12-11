@@ -204,13 +204,21 @@ describe("applySeed", () => {
     expect(rows.filter((r) => r.is_private === 1).map((r) => [r.name, r.n])).toEqual([
       ["Person A private", 1],
       ["Person B private", 1],
+      // Story HB-7 (entry 6): person B's flat — the planner's muted card needs a property only she sees.
+      ["Person B property", 1],
     ]);
     // Story 14.7: the investment property's value account and its loan are visible to the
     // household but owned by person A alone — the property's owner shares come from these rows.
     expect(shares("Investment property")).toEqual(["10000"]);
     expect(shares("Investment property loan")).toEqual(["10000"]);
     const soleOwnerShared = rows.filter((r) => r.is_private === 0 && r.n === 1).map((r) => r.name);
-    expect(soleOwnerShared).toEqual(["Investment property", "Investment property loan"]);
+    // HB-7 adds the equity demo pair: shared, named to person A alone like the 14.7 pair.
+    expect(soleOwnerShared).toEqual([
+      "Equity demo loan",
+      "Equity demo property",
+      "Investment property",
+      "Investment property loan",
+    ]);
     expect(
       rows.every((r) => r.is_private === 1 || r.n === 2 || soleOwnerShared.includes(r.name)),
     ).toBe(true);
@@ -635,6 +643,8 @@ describe("linkSeed", () => {
     expect(owners).toEqual([
       { name: "Person A private", person_id: alex },
       { name: "Person B private", person_id: sam },
+      // HB-7: B's private property value account rides the same "own private ones" path.
+      { name: "Person B property", person_id: sam },
     ]);
   });
 
@@ -861,8 +871,19 @@ describe("linkSeed", () => {
         repos.properties.listVisible(personViewer(personId as never, clock.now())),
       );
     const asAlex = visible(alex);
-    expect(asAlex.map((p) => p.name)).toEqual(["Kestrel Lane"]);
-    expect(visible(sam)).toEqual(asAlex);
+    // Story HB-7 (entry 6) adds Hawthorne Street and the Kiama Beach Unit to the shared set;
+    // Sam's private Newtown Flat is visible to her alone.
+    expect(asAlex.map((p) => p.name)).toEqual([
+      "Kestrel Lane",
+      "Hawthorne Street",
+      "Kiama Beach Unit",
+    ]);
+    expect(visible(sam).map((p) => p.name)).toEqual([
+      "Kestrel Lane",
+      "Hawthorne Street",
+      "Kiama Beach Unit",
+      "Newtown Flat",
+    ]);
     const kestrel = asAlex[0];
     expect(kestrel?.kind).toBe("investment");
     expect(kestrel?.loanAccountId).not.toBeNull();

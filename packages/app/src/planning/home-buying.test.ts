@@ -20,13 +20,18 @@ import type {
   LoanTermsRow,
   PayAnchorRow,
   PersonRow,
+  PropertyRow,
   SplitRow,
   TransactionRow,
 } from "../ports/unit-of-work.ts";
 import { systemViewer } from "../system-viewer.ts";
 import { manualClock, memoryContext } from "../testing/fixtures.ts";
 import { personViewer } from "../viewer.ts";
-import { FALLBACK_ANNUAL_RATE_PERCENT, homeBuying } from "./home-buying.ts";
+import {
+  FALLBACK_ANNUAL_RATE_PERCENT,
+  type HomeBuyingPropertyCard,
+  homeBuying,
+} from "./home-buying.ts";
 
 const T = "2026-01-01T09:00:00Z";
 const AUTH = Temporal.Instant.from(T);
@@ -1025,7 +1030,8 @@ describe("homeBuying", () => {
       [{ ...a, termYears: 0 }],
       [{ ...a, rateVariabilityPercent: "20" }],
       [{ ...a, rateVariabilityPercent: "-1" }],
-      // Cards hold rate, term and variability only — property choices are entry 6's story.
+      // Cards hold rate, term, variability and per-card `properties` (entry 6) only — a
+      // `propertyId` key was never a field and is still refused by the strict schema.
       [{ ...a, propertyId: "prop-1" }],
       "not an array",
     ]) {
@@ -1051,6 +1057,404 @@ describe("homeBuying", () => {
     expect(() => homeBuying(system, {})).toThrowError(
       expect.objectContaining({ code: "Unauthenticated" }),
     );
+    expect(uow.state.audit.length).toBe(0);
+  });
+});
+
+describe("homeBuying — owned properties (story HB-7 entry 6)", () => {
+  /**
+   * The `seeded()` world plus owned properties, all created at `T` so the shared cards sort by
+   * id: `prop-eq` (value 78 000.00, loan 42 000.00 owed, weekly rent 600.00, owned 50 % by A),
+   * `prop-sell` (value 65 000.00, loan 30 000.00, weekly rent 500.00, purchased 2024-06-01 for
+   * 50 000.00 — a gain — owned 100 %), `prop-1yr` (identical figures, purchased exactly one year
+   * before today), `prop-home` (kind `home`), `prop-nolens` (its loan has no balance snapshot),
+   * `prop-noloan` (no loan link at all), `prop-uwe` (underwater: loan exceeds 80 % of value) and
+   * `prop-b` — Bailey's private flat, visible to B alone. `seedCgt` registers the FY2027
+   * `cgt_estimate_rate` at 39 %; unset it estimates nothing.
+   */
+  function owned(cgt = true) {
+    const world = seeded();
+    const { uow } = world;
+    uow.state.accounts.push(
+      account("eqValue", "property", false),
+      account("eqLoan", "home_loan", false),
+      account("sellValue", "property", false),
+      account("sellLoan", "home_loan", false),
+      account("oyValue", "property", false),
+      account("oyLoan", "home_loan", false),
+      account("hmValue", "property", false),
+      account("hmLoan", "home_loan", false),
+      account("nlValue", "property", false),
+      account("nolensValue", "property", false),
+      account("nolensLoan", "home_loan", false),
+      account("uweValue", "property", false),
+      account("uweLoan", "home_loan", false),
+      account("bValue", "property", true),
+    );
+    uow.state.accountOwners.push(
+      owner("eqValue", "person-a", 5000),
+      owner("sellValue", "person-a", 10_000),
+      owner("oyValue", "person-a", 10_000),
+      owner("hmValue", "person-a", 10_000),
+      owner("nlValue", "person-a", 10_000),
+      owner("nolensValue", "person-a", 10_000),
+      owner("uweValue", "person-a", 10_000),
+      owner("bValue", "person-b", 10_000),
+    );
+    uow.state.balanceSnapshots.push(
+      snapshot("eqValue", 78_000_000, "2026-07-01"),
+      snapshot("eqLoan", -42_000_000, "2026-06-30"),
+      snapshot("sellValue", 65_000_000),
+      snapshot("sellLoan", -30_000_000),
+      snapshot("oyValue", 65_000_000),
+      snapshot("oyLoan", -1_000_000),
+      snapshot("hmValue", 65_000_000),
+      snapshot("hmLoan", -1_000_000),
+      snapshot("nlValue", 20_000_000),
+      snapshot("nolensValue", 30_000_000),
+      snapshot("uweValue", 40_000_000),
+      snapshot("uweLoan", -42_000_000),
+    );
+    const terms = (
+      accountId: string,
+      repaymentCents: number,
+      cadence: "weekly" | "fortnightly" | "monthly",
+    ): LoanTermsRow => ({
+      accountId: accountId as Id<"Account">,
+      lender: "Harbour",
+      loanType: "principal_and_interest",
+      borrowedCents: 40_000_000,
+      startOn: "2024-03-01",
+      termMonths: 360,
+      repaymentCents,
+      repaymentCadence: cadence,
+      comparisonRate: null,
+      yearlyExtraCapCents: null,
+      offsetAccountId: null,
+      createdAt: T,
+      updatedAt: T,
+    });
+    uow.state.loanTerms.push(
+      terms("eqLoan", 300_000, "monthly"),
+      terms("sellLoan", 350_000, "monthly"),
+      terms("uweLoan", 200_000, "fortnightly"),
+    );
+    const property = (
+      id: string,
+      valueAccountId: string,
+      loanAccountId: string | null,
+      over: Partial<PropertyRow> = {},
+    ): PropertyRow => ({
+      id: id as Id<"Property">,
+      name: id,
+      place: null,
+      kind: "investment",
+      valueAccountId: valueAccountId as Id<"Account">,
+      loanAccountId: loanAccountId as Id<"Account"> | null,
+      weeklyRentCents: null,
+      purchasePriceCents: null,
+      purchasedOn: null,
+      costBaseAdjustmentsCents: null,
+      createdAt: T,
+      updatedAt: T,
+      ...over,
+    });
+    uow.state.properties.push(
+      property("prop-eq", "eqValue", "eqLoan", {
+        weeklyRentCents: 60_000,
+        purchasePriceCents: 40_000_000,
+        purchasedOn: "2023-01-01",
+      }),
+      property("prop-sell", "sellValue", "sellLoan", {
+        weeklyRentCents: 50_000,
+        purchasePriceCents: 50_000_000,
+        purchasedOn: "2024-06-01",
+      }),
+      property("prop-1yr", "oyValue", "oyLoan", {
+        purchasePriceCents: 50_000_000,
+        purchasedOn: "2025-07-15",
+      }),
+      property("prop-home", "hmValue", "hmLoan", {
+        kind: "home",
+        purchasePriceCents: 50_000_000,
+        purchasedOn: "2024-06-01",
+      }),
+      property("prop-nolens", "nolensValue", "nolensLoan", { weeklyRentCents: 40_000 }),
+      property("prop-noloan", "nlValue", null, { weeklyRentCents: 40_000 }),
+      property("prop-uwe", "uweValue", "uweLoan", {
+        purchasePriceCents: 50_000_000,
+        purchasedOn: "2024-06-01",
+      }),
+      property("prop-b", "bValue", null, { name: "Bailey's Flat" }),
+    );
+    if (cgt) {
+      uow.state.fyConfig.push({
+        fy: 2027,
+        key: "cgt_estimate_rate",
+        valueJson: '"39"',
+        createdAt: T,
+        updatedAt: T,
+      });
+    }
+    return world;
+  }
+
+  /** The listed cards (shared only, muted rows dropped). */
+  type PropertyView = NonNullable<ReturnType<typeof homeBuying>["properties"]>[number];
+  const cardsOf = (
+    properties: readonly PropertyView[] | undefined,
+  ): readonly HomeBuyingPropertyCard[] =>
+    (properties ?? []).filter((p): p is HomeBuyingPropertyCard => !("muted" in p));
+
+  it("a body without `properties` answers no `properties` key", () => {
+    const { ctx } = owned();
+    expect(homeBuying(ctx, {}).properties).toBeUndefined();
+    expect(
+      homeBuying(ctx, { scenarios: [{ name: "A", annualRatePercent: "6.5", termYears: 30 }] })
+        .properties,
+    ).toBeUndefined();
+  });
+
+  it("lists the usable shared cards oldest-first with hand-computed figures, muted last", () => {
+    const { ctx } = owned();
+    const plan = homeBuying(ctx, { properties: [] });
+    // `prop-nolens` (loan without a snapshot) and `prop-noloan` (no loan link) are not listed;
+    // `prop-b` is Bailey's alone — muted on her view, absent here.
+    expect(plan.properties!.map((p) => p.id)).toEqual([
+      "prop-1yr",
+      "prop-eq",
+      "prop-home",
+      "prop-sell",
+      "prop-uwe",
+    ]);
+    // prop-eq: value 78 000 000, loan 42 000 000 owed (stored negative), rent 60 000 × 52 ÷ 12
+    // = 260 000; share 5 000 bp. Equity: 62 400 000 − 42 000 000 = 20 400 000 × 50 % =
+    // 10 200 000. Costs 1 950 000; gain 78 000 000 − 1 950 000 − 40 000 000 = 36 050 000,
+    // halved to 18 025 000, × 39 % = 7 029 750; proceeds 78 000 000 − 1 950 000 − 42 000 000
+    // − 7 029 750 = 27 020 250 × 50 % = 13 510 125.
+    expect(cardsOf(plan.properties)![1]).toEqual({
+      id: "prop-eq",
+      name: "prop-eq",
+      kind: "investment",
+      valueCents: 78_000_000,
+      loanBalanceCents: 42_000_000,
+      rentMonthlyCents: 260_000,
+      shareBp: 5000,
+      ownerLabel: "Alex",
+      equityCents: 10_200_000,
+      sellingCostsCents: 1_950_000,
+      cgtCents: 7_029_750,
+      saleProceedsCents: 13_510_125,
+    });
+    // prop-sell: costs 1 625 000; gain 13 375 000 halved (purchased 2024-06-01) to 6 687 500,
+    // × 39 % = 2 608 125; proceeds 65 000 000 − 1 625 000 − 30 000 000 − 2 608_125 = 30 766 875.
+    expect(cardsOf(plan.properties)![3]).toEqual({
+      id: "prop-sell",
+      name: "prop-sell",
+      kind: "investment",
+      valueCents: 65_000_000,
+      loanBalanceCents: 30_000_000,
+      rentMonthlyCents: 216_667,
+      shareBp: 10_000,
+      ownerLabel: "Alex",
+      equityCents: 22_000_000,
+      sellingCostsCents: 1_625_000,
+      cgtCents: 2_608_125,
+      saleProceedsCents: 30_766_875,
+    });
+  });
+
+  it("a shared property missing its loan link or a snapshot feeds nothing", () => {
+    const { ctx } = owned();
+    const baseline = homeBuying(ctx, { properties: [] });
+    // The matrix's "Missing value or loan" row, flipped: a choice naming a property that is
+    // never listed — no loan link (`prop-noloan`), or a loan with no balance snapshot
+    // (`prop-nolens`) — joins no walk figure and no deposit line.
+    const plan = homeBuying(ctx, {
+      properties: [
+        { id: "prop-noloan", choice: "sell" },
+        { id: "prop-nolens", choice: "equity" },
+      ],
+    });
+    expect(plan.properties).toEqual(baseline.properties);
+    expect(plan.lender!.headroomMonthlyCents).toBe(baseline.lender!.headroomMonthlyCents);
+    expect(plan.hero!.placeUpToCents).toBe(baseline.hero!.placeUpToCents);
+  });
+
+  it("halves only strictly after one year, and never a home", () => {
+    const { ctx } = owned();
+    const plan = homeBuying(ctx, { properties: [] });
+    // prop-1yr was purchased exactly one year before today: no half — 13 375 000 × 39 % =
+    // 5 216 250. Its 65 000 000 − 1 625 000 − 1_000_000 − 5 216 250 = 57_158_750 proceeds.
+    const oneYear = cardsOf(plan.properties)!.find((c) => c.id === "prop-1yr")!;
+    expect(oneYear.cgtCents).toBe(5_216_250);
+    expect(oneYear.saleProceedsCents).toBe(57_158_750);
+    // A `home` kind estimates no CGT at all; its proceeds keep costs and loan only.
+    const home = cardsOf(plan.properties)!.find((c) => c.id === "prop-home")!;
+    expect(home.cgtCents).toBe(0);
+    expect(home.saleProceedsCents).toBe(62_375_000);
+  });
+
+  it("estimates no CGT while the FY rate is unset", () => {
+    const { ctx } = owned(false);
+    const plan = homeBuying(ctx, { properties: [] });
+    const sell = cardsOf(plan.properties)!.find((c) => c.id === "prop-sell")!;
+    expect(sell.cgtCents).toBe(0);
+    expect(sell.saleProceedsCents).toBe(33_375_000);
+  });
+
+  it("an equity pick moves the walk and the place line by hand-derived cents", () => {
+    const { ctx } = owned();
+    const plan = homeBuying(ctx, { properties: [{ id: "prop-eq", choice: "equity" }] });
+    // Rent income = 260 000 × 50 % = 130 000; the excluded slice 130 000 × 20 % = 26 000.
+    // Headroom = 1 527 500 + 130 000 − 500 000 − 0 (cards) − 300 000 (repayment) − 26 000 =
+    // 831 500 — net +104 000 over the no-choice 1 027 500.
+    expect(plan.lender!.headroomMonthlyCents).toBe(831_500);
+    // placeUpTo = borrow + deposit 500 000 + equity 10 200 000.
+    expect(plan.hero!.placeUpToCents).toBe(plan.hero!.borrowCents + 500_000 + 10_200_000);
+    // The net −196 000 of headroom borrows less than the no-choice hero (borrow 122 197 163,
+    // place 122 697 163), so the walk can come in under the baseline place line — the deposit
+    // addition is exact, not a promise to exceed.
+    // HB-5: left-for-actual-life keeps the pay-anchor take-home — rent moved the walk only.
+    expect(plan.hero!.leftForActualLifeMonthlyCents).toBe(
+      1_527_500 - plan.hero!.repaymentMonthlyCents,
+    );
+  });
+
+  it("a sell pick counts the proceeds and drops rent and repayments", () => {
+    const { ctx } = owned();
+    const plan = homeBuying(ctx, { properties: [{ id: "prop-sell", choice: "sell" }] });
+    // No rent income, no extra commitment — the headroom is the no-choice figure.
+    expect(plan.lender!.headroomMonthlyCents).toBe(1_027_500);
+    expect(plan.hero!.placeUpToCents).toBe(plan.hero!.borrowCents + 500_000 + 30_766_875);
+  });
+
+  it("both picks stack: equity walks, both contribute", () => {
+    const { ctx } = owned();
+    const plan = homeBuying(ctx, {
+      properties: [
+        { id: "prop-eq", choice: "equity" },
+        { id: "prop-sell", choice: "sell" },
+      ],
+    });
+    expect(plan.lender!.headroomMonthlyCents).toBe(831_500);
+    expect(plan.hero!.placeUpToCents).toBe(
+      plan.hero!.borrowCents + 500_000 + 10_200_000 + 30_766_875,
+    );
+  });
+
+  it("a repeated id keeps its last choice", () => {
+    const { ctx } = owned();
+    const plan = homeBuying(ctx, {
+      properties: [
+        { id: "prop-sell", choice: "equity" },
+        { id: "prop-sell", choice: "sell" },
+      ],
+    });
+    expect(plan.lender!.headroomMonthlyCents).toBe(1_027_500);
+    expect(plan.hero!.placeUpToCents).toBe(plan.hero!.borrowCents + 500_000 + 30_766_875);
+  });
+
+  it("an unknown id is ignored and feeds nothing", () => {
+    const { ctx } = owned();
+    const baseline = homeBuying(ctx, {}).hero!;
+    const plan = homeBuying(ctx, {
+      properties: [
+        { id: "01JNOSUCHPROPERTY", choice: "equity" },
+        { id: "prop-b", choice: "sell" },
+      ],
+    });
+    // `prop-b` is not on A's usable shared set either — an id the planner cannot list as a card
+    // contributes nothing to A.
+    expect(plan.lender!.headroomMonthlyCents).toBe(1_027_500);
+    expect(plan.hero!.placeUpToCents).toBe(baseline.placeUpToCents);
+  });
+
+  it("clamps an underwater property at zero in both directions", () => {
+    const { ctx } = owned();
+    const plan = homeBuying(ctx, { properties: [{ id: "prop-uwe", choice: "equity" }] });
+    const card = cardsOf(plan.properties)!.find((c) => c.id === "prop-uwe")!;
+    // 40 000 000 × 80 % = 32 000 000 < the 42 000 000 owed, and the sale figure is deep under.
+    expect(card.equityCents).toBe(0);
+    expect(card.saleProceedsCents).toBe(0);
+    // The deposit never shrinks — only the fortnightly repayment (200 000 × 26 ÷ 12 = 433 333.33
+    // … → 433 333) moves the headroom: 1 027 500 − 433 333 = 594 167.
+    expect(plan.hero!.placeUpToCents).toBe(plan.hero!.borrowCents + 500_000);
+    expect(plan.lender!.headroomMonthlyCents).toBe(594_167);
+  });
+
+  it("shows the muted card to its owner alone and moves nobody's figures", () => {
+    const { ctx, uow } = owned();
+    const asB = { ...ctx, viewer: personViewer(B, AUTH) };
+    const body = { properties: [] };
+    const planA = homeBuying(ctx, body);
+    const planB = homeBuying(asB, body);
+    // B sees the flat — name and mute only, no figures — last in the list.
+    expect(planB.properties!.at(-1)).toEqual({ id: "prop-b", name: "Bailey's Flat", muted: true });
+    expect(planA.properties!.some((p) => p.id === "prop-b")).toBe(false);
+    // Every shared card and every figure is byte-identical; compute-only leaves no audit row.
+    const strip = (plan: ReturnType<typeof homeBuying>) =>
+      JSON.stringify({ ...plan, properties: undefined });
+    expect(strip(planB)).toBe(strip(planA));
+    expect(JSON.stringify(planB.properties!.filter((p) => !("muted" in p)))).toBe(
+      JSON.stringify(planA.properties),
+    );
+    expect(uow.state.audit.length).toBe(0);
+  });
+
+  it("scenario rows walk each card's own choices; the hero follows the top level", () => {
+    const { ctx } = owned();
+    const scenario = (name: string, properties?: { id: string; choice: "equity" | "sell" }[]) => ({
+      name,
+      annualRatePercent: "6.5",
+      termYears: 30,
+      ...(properties === undefined ? {} : { properties }),
+    });
+    const plan = homeBuying(ctx, {
+      properties: [],
+      scenarios: [
+        scenario("Sells", [{ id: "prop-sell", choice: "sell" }]),
+        scenario("Plain"),
+        scenario("Equity", [{ id: "prop-eq", choice: "equity" }]),
+      ],
+    });
+    // Sell moves the walk not at all: the Sells row equals the Plain row at the same rate/term.
+    const [sells, plain, equity] = plan.scenarios!;
+    expect(sells!.repaymentMonthlyCents).toBe(plain!.repaymentMonthlyCents);
+    expect(sells!.leftForActualLifeFortnightlyCents).toBe(plain!.leftForActualLifeFortnightlyCents);
+    // The equity pick's net −196 000 of headroom (104 000 of rent less the 300 000 repayment)
+    // borrows less and so repays less at the identical rate.
+    expect(equity!.repaymentMonthlyCents).toBeLessThan(plain!.repaymentMonthlyCents);
+    // And the hero followed the top level (no choices): its figures are the plain hero's.
+    const hero = homeBuying(ctx, { properties: [] });
+    expect(plan.hero).toEqual(hero.hero);
+  });
+
+  it("refuses malformed choice bodies before computing anything", () => {
+    const { ctx, uow } = owned();
+    for (const properties of [
+      [{ id: "prop-eq", choice: "keep" }],
+      [{ id: "", choice: "equity" }],
+      [{ id: "prop-eq", choice: "equity", extra: 1 }],
+      "not an array",
+    ]) {
+      expect(() => homeBuying(ctx, { properties } as never)).toThrowError(
+        expect.objectContaining({ code: "Validation" }),
+      );
+    }
+    // Scenario-level choices are strict too: an unknown key on the choice answers 400.
+    expect(() =>
+      homeBuying(ctx, {
+        scenarios: [
+          {
+            name: "A",
+            annualRatePercent: "6.5",
+            termYears: 30,
+            properties: [{ id: "prop-eq", choice: "equity", note: "hi" }],
+          },
+        ],
+      } as never),
+    ).toThrowError(expect.objectContaining({ code: "Validation" }));
     expect(uow.state.audit.length).toBe(0);
   });
 });

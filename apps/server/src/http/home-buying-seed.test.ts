@@ -1,5 +1,6 @@
-// Verification test for stories 15.1 + 15.3 and the HB-8 scenarios (entry 4) on the default
-// seed: POST /api/planning/home-buying answers the lender-style hero from shared data only,
+// Verification test for stories 15.1 + 15.3, the HB-8 scenarios (entry 4) and the HB-7 owned
+// properties (entry 6) on the default seed: POST /api/planning/home-buying answers the
+// lender-style hero from shared data only,
 // on the seed's today (2026-07-15), and one row per requested scenario. Both
 // partners get byte-identical plans, A's private rows are absent from every figure, the route
 // computes only (no audit row, nothing stored), and the seeded "Joint credit card" is the one
@@ -167,6 +168,10 @@ async function ask(body: unknown, user = "user-a"): Promise<{ status: number; bo
 
 const auditCount = () =>
   (db.prepare("SELECT COUNT(*) AS n FROM audit_log").get() as { n: number }).n;
+
+/** The row the seed minted for one property name. */
+const propertyIdByName = (name: string): string =>
+  db.prepare("SELECT id FROM property WHERE name = ?").pluck().get(name) as string;
 
 /** Three cards at 6.5 / 7 / 7.5 %, B selected — B's rate and term duplicate the top level. */
 const scenariosBody = {
@@ -547,5 +552,228 @@ describe("POST /api/planning/home-buying on the seeded world", () => {
       body: "{}",
     });
     expect(res.status).toBe(401);
+  });
+});
+
+describe("owned properties on the seeded world (story HB-7 entry 6)", () => {
+  /**
+   * Hand arithmetic on the seeded world (today 2026-07-15, CGT estimate rate "39" for FY2027):
+   *   Kestrel Lane — value snapshot 86 157 500 (2026-07-15), loan owes 53 258 706; rent
+   *     57 500 × 52 ÷ 12 = 249 166.6̄ → 249 167; owned by Alex alone (10 000 bp).
+   *     equity 80 % × 86 157 500 = 68 926 000 − 53 258 706 = 15 667 294;
+   *     selling costs 2.5 % = 2 153 937.5 → 2 153 938 (half-even); gain 86 157 500
+   *     − 2 153 938 − 84 000 000 = 3 562, held since 2025-06-20 → halved 1 781, × 39 %
+   *     = 694.59 → 695; proceeds 86 157 500 − 2 153 938 − 53 258 706 − 695 = 30 744 161.
+   *   Hawthorne Street — value 78 000 000, loan owes 42 000 000 (no transactions, the opening
+   *     snapshot); rent 60 000 × 52 ÷ 12 = 260 000 exactly; Alex alone. equity 62 400 000
+   *     − 42 000 000 = 20 400 000; costs 1 950 000; gain 14 050 000 (bought 62 000 000, held
+   *     since 2020) halved 7 025 000 × 39 % = 2 739 750; proceeds 78 000 000 − 1 950 000
+   *     − 42 000 000 − 2 739 750 = 31 310 250.
+   *   Kiama Beach Unit — value 65 000 000, loan owes 30 000 000; rent 50 000 × 52 ÷ 12
+   *     = 216 666.6̄ → 216 667; half Alex, half Sam — Σ share 10 000 bp. equity 22 000 000;
+   *     costs 1 625 000; gain 13 375 000 (bought 50 000 000 on 2024-06-01, > 12 months) halved
+   *     6 687 500 × 39 % = 2 608 125; proceeds 65 000 000 − 1 625 000 − 30 000 000
+   *     − 2 608 125 = 30 766 875.
+   *   Newtown Flat — Sam's private value account: Alex never sees it; Sam sees a muted row.
+   */
+  const card = (plan: { properties?: { name: string; muted?: boolean }[] }, name: string) =>
+    (plan.properties ?? []).find((p) => p.name === name);
+
+  it("ships no properties view for a body without the key", async () => {
+    const { body } = await ask({});
+    expect(body.properties).toBeUndefined();
+    expect(JSON.stringify(body)).not.toContain("properties");
+  });
+
+  it("lists the shared cards oldest-first with hand-computed cents", async () => {
+    const before = auditCount();
+    const { status, body } = await ask({ properties: [] });
+    expect(status).toBe(200);
+    // Kestrel Lane leads (its row predates the HB-7 demos); Sam's private flat is not here.
+    expect(body.properties.map((p: { name: string }) => p.name)).toEqual([
+      "Kestrel Lane",
+      "Hawthorne Street",
+      "Kiama Beach Unit",
+    ]);
+    expect(card(body, "Kestrel Lane")).toEqual({
+      id: propertyIdByName("Kestrel Lane"),
+      name: "Kestrel Lane",
+      kind: "investment",
+      valueCents: 86_157_500,
+      loanBalanceCents: 53_258_706,
+      rentMonthlyCents: 249_167,
+      shareBp: 10_000,
+      ownerLabel: "Alex",
+      equityCents: 15_667_294,
+      sellingCostsCents: 2_153_938,
+      cgtCents: 695,
+      saleProceedsCents: 30_744_161,
+    });
+    expect(card(body, "Hawthorne Street")).toEqual({
+      id: propertyIdByName("Hawthorne Street"),
+      name: "Hawthorne Street",
+      kind: "investment",
+      valueCents: 78_000_000,
+      loanBalanceCents: 42_000_000,
+      rentMonthlyCents: 260_000,
+      shareBp: 10_000,
+      ownerLabel: "Alex",
+      equityCents: 20_400_000,
+      sellingCostsCents: 1_950_000,
+      cgtCents: 2_739_750,
+      saleProceedsCents: 31_310_250,
+    });
+    // The half-each owners read as one 10 000 bp share line naming both partners.
+    expect(card(body, "Kiama Beach Unit")).toEqual({
+      id: propertyIdByName("Kiama Beach Unit"),
+      name: "Kiama Beach Unit",
+      kind: "investment",
+      valueCents: 65_000_000,
+      loanBalanceCents: 30_000_000,
+      rentMonthlyCents: 216_667,
+      shareBp: 10_000,
+      ownerLabel: "Alex & Sam",
+      equityCents: 22_000_000,
+      sellingCostsCents: 1_625_000,
+      cgtCents: 2_608_125,
+      saleProceedsCents: 30_766_875,
+    });
+    // Compute-only (HB-11): the view leaves no audit row.
+    expect(auditCount()).toBe(before);
+  });
+
+  it("shows Sam her private flat as a muted card and every shared byte unchanged", async () => {
+    const before = auditCount();
+    const asA = await ask({ properties: [] });
+    const asB = await ask({ properties: [] }, "user-b");
+    // Name and mute flag only — no figures — and last in the list.
+    expect(asB.body.properties.at(-1)).toEqual({
+      id: propertyIdByName("Newtown Flat"),
+      name: "Newtown Flat",
+      muted: true,
+    });
+    expect(asA.body.properties.some((p: { name: string }) => p.name === "Newtown Flat")).toBe(
+      false,
+    );
+    // The shared cards are byte-identical between the partners (AD-28, muted rows aside)…
+    const shared = (plan: { properties?: unknown[] }) =>
+      JSON.stringify(
+        (plan.properties ?? []).filter((p) => (p as { muted?: boolean }).muted !== true),
+      );
+    expect(shared(asB.body)).toBe(shared(asA.body));
+    // …and the muted card is the only viewer-dependent content in the whole response.
+    const strip = (plan: Record<string, unknown>) =>
+      JSON.stringify({ ...plan, properties: undefined });
+    expect(strip(asB.body)).toBe(strip(asA.body));
+    expect(auditCount()).toBe(before);
+  });
+
+  it("an equity pick moves the walk and the place line by hand-derived cents", async () => {
+    const before = auditCount();
+    const { status, body } = await ask({
+      properties: [{ id: propertyIdByName("Hawthorne Street"), choice: "equity" }],
+    });
+    expect(status).toBe(200);
+    // Take-home 1 527 500 + rent 260 000, less spending 1 230 164, the card's 38 000, the
+    // Hawthorne loan's 300 000 monthly repayment and the excluded 20 % of rent (52 000):
+    // net −92 000 over the seeded 259 336.
+    expect(body.lender.headroomMonthlyCents).toBe(167_336);
+    // HB-5: left-for-actual-life rides the pay-anchor take-home — the rent moved the walk only.
+    expect(body.hero.leftForActualLifeMonthlyCents).toBe(
+      1_527_500 - body.hero.repaymentMonthlyCents,
+    );
+    // The place line carries the share-scaled equity on top of whatever the walk borrowed.
+    expect(body.hero.placeUpToCents).toBe(body.hero.borrowCents + 20_400_000);
+    expect(auditCount()).toBe(before);
+  });
+
+  it("a sell pick banks the proceeds and moves no walking figure", async () => {
+    const before = auditCount();
+    const { status, body } = await ask({
+      properties: [{ id: propertyIdByName("Kiama Beach Unit"), choice: "sell" }],
+    });
+    expect(status).toBe(200);
+    // No rent, no repayment — the lender view is the plain seeded one, hero 30 841 966.
+    expect(body.lender.headroomMonthlyCents).toBe(259_336);
+    expect(body.hero.borrowCents).toBe(30_841_966);
+    expect(body.hero.placeUpToCents).toBe(30_841_966 + 30_766_875);
+    expect(auditCount()).toBe(before);
+  });
+
+  it("scenario rows walk their own choices; the hero follows the top level", async () => {
+    const before = auditCount();
+    const plain = { name: "Plain", annualRatePercent: "6.5", termYears: 30 };
+    const { status, body } = await ask({
+      scenarios: [
+        plain,
+        {
+          ...plain,
+          name: "Sell",
+          properties: [{ id: propertyIdByName("Kiama Beach Unit"), choice: "sell" }],
+        },
+        {
+          ...plain,
+          name: "Equity",
+          properties: [{ id: propertyIdByName("Hawthorne Street"), choice: "equity" }],
+        },
+      ],
+    });
+    expect(status).toBe(200);
+    const [plainRow, sellRow, equityRow] = body.scenarios;
+    // Selling moves the walk not at all: same rate, same loan, same repayment.
+    expect(sellRow.repaymentMonthlyCents).toBe(plainRow.repaymentMonthlyCents);
+    // The equity pick's net −92 000 of headroom borrows less, so it repays less at 6.5 %.
+    expect(equityRow.repaymentMonthlyCents).toBeLessThan(plainRow.repaymentMonthlyCents);
+    // The hero followed the (choiceless) top level, exactly the plain default hero again.
+    expect(body.hero.borrowCents).toBe(30_841_966);
+    expect(auditCount()).toBe(before);
+  });
+
+  it("the stress table prices the hero's choices-inclusive loan", async () => {
+    const before = auditCount();
+    const { status, body } = await ask({
+      scenarios: [{ name: "Plain", annualRatePercent: "6.5", termYears: 30 }],
+      properties: [{ id: propertyIdByName("Hawthorne Street"), choice: "equity" }],
+    });
+    expect(status).toBe(200);
+    // Hand reasoning (home-buying.ts:884-897): stressLoanCents is max(heroBorrowCents, 0) —
+    // the equity walk's own borrow — and leftAtRate("6.5") subtracts repaymentFor(that loan,
+    // "6.5", 360 months) from the same takeHome and homeCosts the hero subtracts at line
+    // 781-782. Same function, same inputs: the row at the hero's own rate IS the hero figure,
+    // cent for cent. The choice's −92 000 of headroom rides through the loan, nothing else.
+    const heroRow = body.stress.rows.find((r: { isStress: boolean }) => !r.isStress);
+    expect(heroRow.annualRatePercent).toBe("6.5");
+    expect(heroRow.leftMonthlyCents).toBe(body.hero.leftForActualLifeMonthlyCents);
+    // And the base stayed the pay anchor: rent of 260 000 a month moved the WALK (headroom,
+    // hence the loan above) but never the left-for-actual-life display (HB-5), so with the
+    // seeded homeCosts at 0 the hero's line is exactly take-home minus repayment.
+    expect(body.hero.leftForActualLifeMonthlyCents).toBe(
+      1_527_500 - body.hero.repaymentMonthlyCents,
+    );
+    expect(auditCount()).toBe(before);
+  });
+
+  it("refuses malformed property-choice bodies with 400", async () => {
+    const before = auditCount();
+    for (const bad of [
+      { properties: "not an array" },
+      { properties: [{ id: "x", choice: "hold" }] },
+      { properties: [{ id: "", choice: "equity" }] },
+      { properties: [{ id: "01JNOSUCHPROPERTY", choice: "equity", note: "hi" }] },
+      {
+        scenarios: [
+          {
+            name: "A",
+            annualRatePercent: "6.5",
+            termYears: 30,
+            properties: [{ choice: "sell" }],
+          },
+        ],
+      },
+    ]) {
+      const { status } = await ask(bad);
+      expect(status).toBe(400);
+    }
+    expect(auditCount()).toBe(before);
   });
 });

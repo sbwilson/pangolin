@@ -5,6 +5,7 @@ import { budgetsAndBills } from "./budgets-and-bills.ts";
 import { classification } from "./classification.ts";
 import { fyConfig } from "./fy-config.ts";
 import { goalsAndSavings } from "./goals.ts";
+import { homeBuyingAssets } from "./home-buying-assets.ts";
 import { homeLoan } from "./home-loan.ts";
 import { institutionsAndAccounts } from "./institutions-and-accounts.ts";
 import { investmentProperty } from "./investment-property.ts";
@@ -24,4 +25,5 @@ export const defaultModules: readonly SeedModule[] = [
   goalsAndSavings,
   homeLoan,
   investmentProperty,
+  homeBuyingAssets,
 ];

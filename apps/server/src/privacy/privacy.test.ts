@@ -1839,9 +1839,20 @@ describe("Kestrel Lane: a property behind a private value or loan account", () =
       expect(
         read("loan account private", `/api/ledger/transactions/${ids.repaymentTransaction}`),
       ).toBe('404 {"error":{"code":"NotFound","message":"Transaction not found"}}');
-      // Either leg hidden, the card is gone from the board and no read names the property.
+      // Either leg hidden, Kestrel's card is gone from the board and no read names the property.
+      // (The board may still carry the HB-7 demo properties — they are other rows entirely.)
       for (const label of ["value account private", "loan account private"]) {
-        expect(read(label, "/api/properties"), label).toBe('200 {"cards":[]}');
+        const raw = read(label, "/api/properties");
+        expect(raw.startsWith("200 "), label).toBe(true);
+        const board = JSON.parse(raw.slice(4)) as {
+          cards: { property: { id: string; name: string } }[];
+        };
+        expect(
+          board.cards.some(
+            (c) => c.property.id === ids.property || c.property.name === "Kestrel Lane",
+          ),
+          `${label}: Kestrel still on the board`,
+        ).toBe(false);
         for (const key of keysOf(run)) {
           if (key.startsWith("repo ")) continue;
           expect(seen.get(label)?.get(key) ?? "", `${label}: ${key}`).not.toContain(ids.property);

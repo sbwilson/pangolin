@@ -52,6 +52,12 @@ export interface ServiceabilityInput {
   readonly sharedCardLimitsCents: number;
   /** Shared rental income, monthly cents — 0 until entry 6 wires shared rent. */
   readonly sharedRentMonthlyCents: number;
+  /**
+   * Extra monthly commitments a lender counts beside the cards — the owned property's own loan
+   * repayment while its equity is picked (story HB-7 entry 6). Omitted means 0: every pre-entry-6
+   * caller answers byte-identical.
+   */
+  readonly extraCommitmentMonthlyCents?: number | undefined;
   /** Σ shared anchors' `expectedGrossCents` annualised (fortnightly ×26, monthly ×12). */
   readonly annualGrossIncomeCents: number;
   readonly annualRatePercent: string;
@@ -80,7 +86,7 @@ export interface ServiceabilityResult {
   readonly livingCostSource: LivingCostSource;
   /** Card rate % × shared card limits, monthly cents. */
   readonly cardCommitmentMonthlyCents: number;
-  /** Take-home − assessed living − commitment − rent × (1 − rentPct); ≤ 0 borrows nothing. */
+  /** Take-home − assessed living − commitment − extra commitment − rent × (1 − rentPct); ≤ 0 borrows nothing. */
   readonly headroomMonthlyCents: number;
   /** `borrowingPower` at the assessment rate, before the cap. */
   readonly serviceableBorrowCents: number;
@@ -156,18 +162,28 @@ export function serviceability(input: ServiceabilityInput): ServiceabilityResult
     .toDecimalPlaces(0, Decimal.ROUND_HALF_EVEN)
     .toNumber();
 
-  // The slice of shared rent the lenders do not count. Shared rent is 0 this entry — the rent
-  // chip rides, changing no figure — until entry 6 wires shared rental income in.
+  // The slice of shared rent the lenders do not count. Shared rent is 0 until entry 6 wires it
+  // in — the rent chip rides at 0 then, changing no figure.
   const rentExcludedMonthlyCents = PlannerDecimal(input.sharedRentMonthlyCents)
     .times(new PlannerDecimal(100).minus(rentIncludedPercent))
     .dividedBy(100)
     .toDecimalPlaces(0, Decimal.ROUND_HALF_EVEN)
     .toNumber();
 
+  // Extra commitments a lender counts beside the cards (story HB-7 entry 6): the owned loan's
+  // repayment while its equity is picked. Absent means 0 — every pre-entry-6 byte survives.
+  const extraCommitmentMonthlyCents = input.extraCommitmentMonthlyCents ?? 0;
+  if (!Number.isSafeInteger(extraCommitmentMonthlyCents) || extraCommitmentMonthlyCents < 0) {
+    throw new RangeError(
+      `${where}: extraCommitmentMonthlyCents must be a non-negative whole number of cents, got ${input.extraCommitmentMonthlyCents}`,
+    );
+  }
+
   const headroomMonthlyCents =
     input.takeHomeMonthlyCents -
     assessedLivingMonthlyCents -
     cardCommitmentMonthlyCents -
+    extraCommitmentMonthlyCents -
     rentExcludedMonthlyCents;
 
   const serviceableBorrowCents = borrowingPower({

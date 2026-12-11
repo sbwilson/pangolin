@@ -23,7 +23,8 @@ const own = of("transaction.created").filter((e) => e.module === "investment-pro
 
 describe("investment-property", () => {
   it("states the property once, on its own value and loan accounts", () => {
-    const properties = of("property.created");
+    // Story HB-7 adds three more properties elsewhere — this pin is about *this* module's.
+    const properties = of("property.created").filter((e) => e.module === "investment-property");
     expect(properties).toHaveLength(1);
     expect(properties[0]).toEqual({
       type: "property.created",

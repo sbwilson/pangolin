@@ -365,9 +365,11 @@ export const MANIFEST: readonly ManifestEntry[] = [
   // Stories 15.1 + 15.3: the lender-style borrowing hero, compute-only (HB-11) and shared-scope
   // only (AD-28) — every read is the both-partners intersection, so A and B get byte-identical
   // plans. Nothing is stored; the body carries optional typed overrides of already-derived
-  // inputs, the five assumption-chip overrides (each at its default here), and the scenario
+  // inputs, the five assumption-chip overrides (each at its default here), the scenario
   // rows (story HB-8 entry 4): the selected scenario's rate and term duplicate the top-level
   // fields, and a card's `rateVariabilityPercent` moves no figure — all shared reads still.
+  // Story HB-7 entry 6 adds `properties`: every figure stays shared-scope; only the response's
+  // muted "Not in shared plans" rows vary with the viewer, and they carry no figures.
   {
     kind: "person",
     method: "POST",
@@ -386,6 +388,11 @@ export const MANIFEST: readonly ManifestEntry[] = [
         { name: "A", annualRatePercent: "6.09", termYears: 30 },
         { name: "B", annualRatePercent: "6.59", termYears: 30, rateVariabilityPercent: "1" },
       ],
+      // Stories 15.1–15.5 plus HB-7 entry 6: the property-choices sample. An empty array keeps
+      // both worlds' bytes identical — property ids are minted per world, so no sample body can
+      // name one, and the view's muted rows are deliberately viewer-dependent. The shared card
+      // figures, the muted card and the parity rule are pinned in `home-buying-seed.test.ts`.
+      properties: [],
     }),
   },
   read("/api/ledger/transactions"),

@@ -1041,6 +1041,9 @@ test.describe("WCAG 1.4.10 320 px reflow audit", () => {
           // The stress card ships with the scenario rows (story HB-6): same second ask,
           // waited in for the same reason.
           await expect(page.getByTestId("stress-card")).toBeVisible();
+          // And the owned-properties card (story HB-7) answers the same ask: wait its
+          // segments and dl rows into the overflow read and the axe audit below.
+          await expect(page.getByTestId("properties-card")).toBeVisible();
         }
 
         const overflow = await page.evaluate(() => ({
