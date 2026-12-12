@@ -11,11 +11,16 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api.ts";
-import { ApiError } from "../api.ts";
+import { ApiError, type HomeBuyingPlan, type HomePlanView } from "../api.ts";
 import { formatPercentOfIncome } from "../components/ProfitAndLossTable.tsx";
-import { formatCents } from "../lib/money.ts";
-import { parseSearch, stringifySearch, validateCashFlowSearch } from "../routes/search.ts";
-import { CashFlowPage, formatSavingsRate } from "./CashFlowPage.tsx";
+import { formatCents, formatWholeDollars } from "../lib/money.ts";
+import {
+  parseSearch,
+  stringifySearch,
+  validateCashFlowSearch,
+  validateHomeBuyingSearch,
+} from "../routes/search.ts";
+import { CashFlowPage, formatSavingsRate, glimpseBody } from "./CashFlowPage.tsx";
 
 vi.mock("../api.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api.ts")>()),
@@ -28,6 +33,8 @@ vi.mock("../api.ts", async (importOriginal) => ({
   fetchMerchants: vi.fn(),
   fetchTransactions: vi.fn(),
   fetchLeaks: vi.fn(),
+  fetchHomePlans: vi.fn(),
+  fetchHomeBuying: vi.fn(),
 }));
 
 afterEach(() => {
@@ -231,6 +238,84 @@ const transactionsReport = () => ({
   dayNets: { "2026-08-10": -5000, "2026-08-12": -12000 },
 });
 
+// ———— Home buying glimpse helpers (story HB-13 entry 8) ————
+
+/**
+ * The compute's answer at today's 6.5%: the applied rate echoes the ask and the borrow is
+ * rate × $100,000, so a pill re-ask visibly swaps the figure. The other figures are the
+ * mockup's own (key-cash-flow.html).
+ */
+const glimpsePlan = (
+  over: {
+    rate?: string | undefined;
+    status?: HomeBuyingPlan["status"] | undefined;
+    hero?: HomeBuyingPlan["hero"] | undefined;
+  } = {},
+): HomeBuyingPlan => {
+  const rate = over.rate ?? "6.5";
+  return {
+    asOf: "2026-08-14",
+    status: over.status ?? "ok",
+    inputs: {
+      takeHomeMonthlyCents: 1_527_500,
+      takeHomeFortnightlyCents: 705_000,
+      usualSpendingMonthlyCents: 500_000,
+      depositCents: 500_000,
+      homeCostsMonthlyCents: 0,
+      termYears: 30,
+      annualRatePercent: rate,
+      todayAnnualRatePercent: "6.5",
+      tags: {
+        takeHome: "fromPangolin",
+        usualSpending: "fromPangolin",
+        deposit: "fromPangolin",
+        rate: "fromPangolin",
+      },
+      depositSource: "House deposit",
+    },
+    hero:
+      over.hero === undefined
+        ? {
+            borrowCents: Math.round(Number(rate) * 100_000_00),
+            repaymentMonthlyCents: 472_200,
+            repaymentFortnightlyCents: 217_900,
+            leftForActualLifeFortnightlyCents: 350_600,
+            leftForActualLifeMonthlyCents: 759_600,
+            placeUpToCents: Math.round(Number(rate) * 100_000_00) + 5_000_00,
+          }
+        : over.hero,
+    lender: null,
+    calculator: {
+      amountCents: 650_000_00,
+      annualRatePercent: rate,
+      repaymentMonthlyCents: 472_200,
+      repaymentFortnightlyCents: 217_900,
+    },
+    nextPayDate: null,
+  };
+};
+
+/** One stored row at 7.5%; its `inputs` carry the rate and card the glimpse must strip. */
+const savedHomePlan = (): HomePlanView => ({
+  id: "plan-1",
+  name: "First look, Oct 2026",
+  createdAt: "2026-10-05T21:42:00.000Z",
+  annualRatePercent: "7.5",
+  inputs: {
+    takeHomeFortnightlyCents: 705_000,
+    termYears: 30,
+    annualRatePercent: "7.5",
+    selectedScenarioName: "Today\u2019s rate",
+    properties: [{ id: "prop-1", choice: "equity" }],
+  },
+  scenarios: [],
+  headline: {
+    borrowCents: 154_000_000,
+    repaymentMonthlyCents: 1_027_500,
+    leftForActualLifeMonthlyCents: 500_000,
+  },
+});
+
 function renderPage(url: string) {
   const root = createRootRoute();
   const page = createRoute({
@@ -239,8 +324,15 @@ function renderPage(url: string) {
     validateSearch: validateCashFlowSearch,
     component: CashFlowPage,
   });
+  // The glimpse's "Open planner" target, so the Link resolves exactly as it does in the app.
+  const planner = createRoute({
+    getParentRoute: () => root,
+    path: "/planning/home-buying",
+    validateSearch: validateHomeBuyingSearch,
+    component: () => null,
+  });
   const router = createRouter({
-    routeTree: root.addChildren([page]),
+    routeTree: root.addChildren([page, planner]),
     parseSearch,
     stringifySearch,
     history: createMemoryHistory({ initialEntries: [url] }),
@@ -295,6 +387,11 @@ describe("CashFlowPage", () => {
         },
       ],
     }));
+    // The glimpse's defaults: nothing saved (so a live `{}` ask) and an answering compute.
+    vi.mocked(api.fetchHomePlans).mockResolvedValue([]);
+    vi.mocked(api.fetchHomeBuying).mockImplementation(async (overrides) =>
+      glimpsePlan({ rate: overrides.annualRatePercent }),
+    );
   });
 
   it("shows the share line under the tiles with the server's figures and percent", async () => {
@@ -589,6 +686,136 @@ describe("CashFlowPage", () => {
     expect(within(phoneContainer).getByTestId("pnl-table")).toBeTruthy();
     expect(screen.queryByTestId("sankey-chart")).toBeNull();
   });
+
+  // ———— Home buying glimpse (story HB-13 entry 8) ————
+
+  it("renders the home buying glimpse beside the latest transactions at today's rate", async () => {
+    renderPage("/cash-flow?from=2026-07-01&to=2026-09-30");
+    const card = await screen.findByTestId("home-buying-glimpse");
+    const txns = await screen.findByTestId("latest-transactions-card");
+
+    // The mock's two-column row: transactions beside the glimpse in one grid (DESIGN.md:492).
+    expect(card.parentElement).toBe(txns.parentElement);
+    expect(card.parentElement?.className).toContain("lg:grid-cols-[1.25fr_1fr]");
+
+    // Nothing saved: the live default ask, at today's rate — no `annualRatePercent` on the wire.
+    expect(api.fetchHomeBuying).toHaveBeenCalledWith({});
+    expect(screen.getByTestId("rate-pill-6.5").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("rate-pill-6.5").textContent).toBe("6.5%today");
+
+    // Copy verbatim from key-cash-flow.html (the `lg` spans are hidden by CSS, not by JS).
+    expect(screen.getByTestId("glimpse-lead").textContent).toBe(
+      "At today\u2019s 6.5%, without living on two-minute noodles, you could borrow",
+    );
+    expect(screen.getByTestId("glimpse-borrow").textContent).toBe(formatWholeDollars(650_000_00));
+    expect(screen.getByTestId("glimpse-subline").textContent).toBe(
+      `and still have ${formatWholeDollars(350_600)} a fortnight for actual life. Estimates, not a lender\u2019s offer (sadly).`,
+    );
+    const repayments = screen.getByTestId("glimpse-repayments-tile");
+    expect(repayments.textContent).toContain(`${formatWholeDollars(472_200)} / mo`);
+    expect(repayments.textContent).toContain(`${formatWholeDollars(217_900)} a fortnight`);
+    const left = screen.getByTestId("glimpse-left-for-actual-life-tile");
+    expect(left.textContent).toContain(`${formatWholeDollars(759_600)} / mo`);
+    expect(left.textContent).toContain("Room for the odd smashed avo");
+  });
+
+  it("computes the glimpse from the latest saved plan with the stored rate stripped", async () => {
+    vi.mocked(api.fetchHomePlans).mockResolvedValue([savedHomePlan()]);
+    renderPage("/cash-flow?from=2026-07-01&to=2026-09-30");
+    await screen.findByTestId("home-buying-glimpse");
+
+    // The stored inputs minus `annualRatePercent` and `selectedScenarioName` — `properties`
+    // kept, and no stored card name, rate, scenarios or calculator amount on the wire.
+    await vi.waitFor(() =>
+      expect(api.fetchHomeBuying).toHaveBeenCalledWith({
+        takeHomeFortnightlyCents: 705_000,
+        termYears: 30,
+        properties: [{ id: "prop-1", choice: "equity" }],
+      }),
+    );
+    // The compute's default rate read is today's: the today pill sits pressed, not 7.5.
+    expect(screen.getByTestId("rate-pill-6.5").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("re-asks at a pill's rate and swaps the figures in place, saving nothing", async () => {
+    const user = userEvent.setup();
+    const router = renderPage("/cash-flow?from=2026-07-01&to=2026-09-30");
+    await screen.findByTestId("home-buying-glimpse");
+
+    await user.click(screen.getByTestId("rate-pill-7"));
+    await vi.waitFor(() =>
+      expect(api.fetchHomeBuying).toHaveBeenLastCalledWith({ annualRatePercent: "7" }),
+    );
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("glimpse-borrow").textContent).toBe(formatWholeDollars(700_000_00)),
+    );
+    // The pressed pill moves; nothing navigates and no plan is written.
+    expect(screen.getByTestId("rate-pill-7").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("rate-pill-6.5").getAttribute("aria-pressed")).toBe("false");
+    expect(router.state.location.pathname).toBe("/cash-flow");
+    expect(router.state.location.search).toEqual({ from: "2026-07-01", to: "2026-09-30" });
+    expect(api.fetchHomePlans).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the rate again when the today pill is picked back", async () => {
+    const user = userEvent.setup();
+    renderPage("/cash-flow?from=2026-07-01&to=2026-09-30");
+    await screen.findByTestId("home-buying-glimpse");
+
+    await user.click(screen.getByTestId("rate-pill-7"));
+    await vi.waitFor(() =>
+      expect(api.fetchHomeBuying).toHaveBeenLastCalledWith({ annualRatePercent: "7" }),
+    );
+    await user.click(screen.getByTestId("rate-pill-6.5"));
+    await vi.waitFor(() => expect(api.fetchHomeBuying).toHaveBeenLastCalledWith({}));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("glimpse-borrow").textContent).toBe(formatWholeDollars(650_000_00)),
+    );
+    expect(screen.getByTestId("rate-pill-6.5").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("renders no glimpse when the compute answers without a hero", async () => {
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(
+      glimpsePlan({ status: "noHeadroom", hero: null }),
+    );
+    renderPage("/cash-flow?from=2026-07-01&to=2026-09-30");
+    await screen.findByTestId("latest-transactions-card");
+    await vi.waitFor(() => expect(api.fetchHomeBuying).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Silent (Decision 2026-12-13): no card, no invented copy.
+    expect(screen.queryByTestId("home-buying-glimpse")).toBeNull();
+  });
+
+  it("renders no glimpse and no error UI when the compute never lands", async () => {
+    vi.mocked(api.fetchHomeBuying).mockRejectedValue(new ApiError(500, "Internal", "boom"));
+    renderPage("/cash-flow?from=2026-07-01&to=2026-09-30");
+    await screen.findByTestId("latest-transactions-card");
+    await vi.waitFor(() => expect(api.fetchHomeBuying).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByTestId("home-buying-glimpse")).toBeNull();
+    expect(screen.queryAllByRole("alert")).toHaveLength(0);
+  });
+
+  it("keeps asking the live default silently when the saved-plans read fails", async () => {
+    vi.mocked(api.fetchHomePlans).mockRejectedValue(new ApiError(500, "Internal", "boom"));
+    renderPage("/cash-flow?from=2026-07-01&to=2026-09-30");
+    await screen.findByTestId("home-buying-glimpse");
+    expect(api.fetchHomeBuying).toHaveBeenCalledWith({});
+  });
+
+  it("carries the applied rate to the planner", async () => {
+    const user = userEvent.setup();
+    renderPage("/cash-flow?from=2026-07-01&to=2026-09-30");
+    const link = await screen.findByTestId("open-planner");
+    expect(link.getAttribute("href")).toBe("/planning/home-buying?rate=6.5");
+    // The link carries the applied echo, not the pending pick: it moves once the re-ask lands.
+    await user.click(screen.getByTestId("rate-pill-7.5"));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("open-planner").getAttribute("href")).toBe(
+        "/planning/home-buying?rate=7.5",
+      ),
+    );
+  });
 });
 
 describe("validateCashFlowSearch", () => {
@@ -601,6 +828,44 @@ describe("validateCashFlowSearch", () => {
     });
     expect(validateCashFlowSearch({ share: "mine", from: "bad", to: "2026-02-01" })).toEqual({
       share: "mine",
+    });
+  });
+});
+
+describe("validateHomeBuyingSearch", () => {
+  it("keeps any rate shape the compute accepts and drops anything else", () => {
+    expect(validateHomeBuyingSearch({ rate: "7.09" })).toEqual({ rate: "7.09" });
+    expect(validateHomeBuyingSearch({ rate: "6" })).toEqual({ rate: "6" });
+    expect(validateHomeBuyingSearch({ rate: "10.5" })).toEqual({ rate: "10.5" });
+    // A shared today rate like "6.075" yields pills like "6.575": the handoff must carry them.
+    expect(validateHomeBuyingSearch({ rate: "7.099" })).toEqual({ rate: "7.099" });
+    expect(validateHomeBuyingSearch({})).toEqual({});
+    expect(validateHomeBuyingSearch({ rate: "" })).toEqual({});
+    expect(validateHomeBuyingSearch({ rate: "abc" })).toEqual({});
+    expect(validateHomeBuyingSearch({ rate: "-7" })).toEqual({});
+    // A JSON-parsed number is not the string the wire carries: dropped too.
+    expect(validateHomeBuyingSearch({ rate: 7.09 })).toEqual({});
+    expect(validateHomeBuyingSearch({ plan: "plan-1" })).toEqual({});
+  });
+});
+
+describe("glimpseBody", () => {
+  it("strips the stored rate and card name, keeping properties", () => {
+    expect(glimpseBody(savedHomePlan().inputs, undefined)).toEqual({
+      takeHomeFortnightlyCents: 705_000,
+      termYears: 30,
+      properties: [{ id: "prop-1", choice: "equity" }],
+    });
+  });
+
+  it("asks the live default with nothing saved and adds only the picked pill's rate", () => {
+    expect(glimpseBody(undefined, undefined)).toEqual({});
+    expect(glimpseBody(undefined, "7.5")).toEqual({ annualRatePercent: "7.5" });
+    expect(glimpseBody(savedHomePlan().inputs, "7")).toEqual({
+      takeHomeFortnightlyCents: 705_000,
+      termYears: 30,
+      properties: [{ id: "prop-1", choice: "equity" }],
+      annualRatePercent: "7",
     });
   });
 });

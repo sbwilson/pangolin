@@ -27,7 +27,7 @@ export function LatestTransactionsCard({
 
   return (
     <div
-      className="mt-6 rounded-lg border border-border bg-card p-4"
+      className="rounded-lg border border-border bg-card p-4"
       data-testid="latest-transactions-card"
     >
       <header className="mb-4 flex items-center justify-between border-b border-border pb-3">

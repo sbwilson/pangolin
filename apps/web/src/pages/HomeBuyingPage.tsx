@@ -10,6 +10,7 @@
 // which rides the top level as the rate and term do. Saved plans (story HB-9 entry 7) store
 // what the person typed, the cards and the server's headline; reopening replays the stored body
 // through the same compute and puts the saved headline beside today's recalculation.
+import { useSearch } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   HomeBuyingOverrides,
@@ -948,7 +949,15 @@ function LenderChip<V>(props: {
  * hero number.
  */
 export function HomeBuyingPage() {
-  const [fields, setFields] = useState<TypedFields>({});
+  // The cash-flow glimpse hands its pill rate over as `?rate=` (story HB-13 entry 8): it
+  // seeds the typed fields once at mount, so the very first ask carries the rate and the hero
+  // opens at it with the same pill pressed. An effect would be too late — `useHomeBuying`'s
+  // first ask is immediate, its debounce only delaying later edits — and with a seeded card
+  // this lands exactly where `applyRateToSelected` would have put it.
+  const search = useSearch({ from: "/planning/home-buying" });
+  const [fields, setFields] = useState<TypedFields>(() =>
+    search.rate === undefined ? {} : { annualRatePercent: search.rate },
+  );
   // The assumption-chip overrides (story 15.3): page state and the request body only —
   // nothing is stored, the server defaults what is absent.
   const [chipEdits, setChipEdits] = useState<ChipEdits>({});

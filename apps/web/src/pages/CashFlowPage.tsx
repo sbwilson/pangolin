@@ -1,13 +1,22 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { lazy, Suspense, useMemo } from "react";
-import { fetchTransactions, type SharedShare } from "../api.ts";
+import { lazy, Suspense, useMemo, useState } from "react";
+import {
+  fetchHomePlans,
+  fetchTransactions,
+  type HomeBuyingOverrides,
+  type HomeBuyingPropertyChoice,
+  type HomePlanInputs,
+  type SharedShare,
+} from "../api.ts";
 import { BarListsCard } from "../components/BarListsCard.tsx";
 import { BiggestLittleLeaksCard } from "../components/BiggestLittleLeaksCard.tsx";
 import { DateRangeControl } from "../components/DateRangeControl.tsx";
+import { HomeBuyingGlimpseCard } from "../components/HomeBuyingGlimpseCard.tsx";
 import { useOptionalImport } from "../components/import/index.ts";
 import { LatestTransactionsCard } from "../components/LatestTransactionsCard.tsx";
 import { MascotIcon } from "../components/MascotLogo.tsx";
+import { useHomeBuying } from "../hooks/useHomeBuying.ts";
 import { cashFlowKey, sharedShareKey, useReportQueries } from "../hooks/useReportQueries.ts";
 import { type DateRange, localDay, quarterRange } from "../lib/date-range.ts";
 import { formatCents } from "../lib/money.ts";
@@ -36,6 +45,54 @@ export function formatSavingsRate(permille: number | null): string {
   const sign = permille < 0 ? "-" : "";
   const abs = Math.abs(permille);
   return `${sign}${Math.floor(abs / 10)}.${abs % 10}%`;
+}
+
+/**
+ * The glimpse's compute body (story HB-13, frozen rule): the latest saved plan's stored inputs
+ * with the stored rate and selected-card name stripped — the remainder replays through the
+ * pinned compute, whose default rate read *is* today's — or `{}` when nothing is saved. A pick
+ * adds its rate; the today pill never does (CashFlowPage clears the pick for it). `scenarios`
+ * and `calculatorAmountCents` are never on this wire, and the client sums no money.
+ */
+export function glimpseBody(
+  saved: HomePlanInputs | undefined,
+  pickedRate: string | undefined,
+): HomeBuyingOverrides {
+  // Built field by field into a wire record (the `buildOverrides` idiom): only what the row
+  // actually stores rides, and nothing undefined ever joins the JSON.
+  const body: Record<string, number | string | readonly HomeBuyingPropertyChoice[]> = {};
+  if (saved !== undefined) {
+    // The stored `annualRatePercent` and `selectedScenarioName` are deliberately absent: the
+    // compute's default rate read answers at today's rate. Everything else rides again,
+    // each only when the row actually stores it (values stay the server's — HB-12).
+    if (saved.takeHomeFortnightlyCents !== undefined) {
+      body.takeHomeFortnightlyCents = saved.takeHomeFortnightlyCents;
+    }
+    if (saved.usualSpendingMonthlyCents !== undefined) {
+      body.usualSpendingMonthlyCents = saved.usualSpendingMonthlyCents;
+    }
+    if (saved.depositCents !== undefined) body.depositCents = saved.depositCents;
+    if (saved.homeCostsMonthlyCents !== undefined) {
+      body.homeCostsMonthlyCents = saved.homeCostsMonthlyCents;
+    }
+    if (saved.termYears !== undefined) body.termYears = saved.termYears;
+    if (saved.bufferPercentagePoints !== undefined) {
+      body.bufferPercentagePoints = saved.bufferPercentagePoints;
+    }
+    if (saved.livingExpensesMonthlyCents !== undefined) {
+      body.livingExpensesMonthlyCents = saved.livingExpensesMonthlyCents;
+    }
+    if (saved.rentIncludedPercent !== undefined) {
+      body.rentIncludedPercent = saved.rentIncludedPercent;
+    }
+    if (saved.cardRatePercentPerMonth !== undefined) {
+      body.cardRatePercentPerMonth = saved.cardRatePercentPerMonth;
+    }
+    if (saved.dtiMultiple !== undefined) body.dtiMultiple = saved.dtiMultiple;
+    if (saved.properties !== undefined) body.properties = saved.properties;
+  }
+  if (pickedRate !== undefined) body.annualRatePercent = pickedRate;
+  return body;
 }
 
 /**
@@ -76,6 +133,28 @@ export function CashFlowPage() {
     placeholderData: keepPreviousData,
     retry: false,
   });
+
+  // Home buying glimpse (story HB-13): the latest saved plan, replayed at today's rate beside
+  // the latest transactions. A failed list read stays silent — the ask simply keeps the live
+  // default — and last good figures survive a failed recalc inside `useHomeBuying`.
+  const homePlans = useQuery({
+    queryKey: ["home-plans"],
+    queryFn: fetchHomePlans,
+    retry: false,
+  });
+  const [pickedRate, setPickedRate] = useState<string | undefined>(undefined);
+  const glimpse = useHomeBuying(glimpseBody(homePlans.data?.[0]?.inputs, pickedRate));
+  // The shared today rate off the last echo; picking it clears the pick, so the ask keeps no
+  // `annualRatePercent` at today (the compute's own default read answers it).
+  const todayRate = glimpse.plan?.inputs.todayAnnualRatePercent;
+  const pickGlimpseRate = (rate: string) =>
+    setPickedRate(todayRate !== undefined && Number(rate) === Number(todayRate) ? undefined : rate);
+  // The card appears only when the compute answers `status: "ok"` with a hero (Decision
+  // 2026-12-13): an empty planner or no headroom renders no glimpse, silently.
+  const glimpsePlan =
+    glimpse.plan !== null && glimpse.plan.status === "ok" && glimpse.plan.hero !== null
+      ? glimpse.plan
+      : null;
 
   // The range and the share both live in the URL; changing one keeps the other.
   const setShare = (next: "mine" | undefined) =>
@@ -256,12 +335,22 @@ export function CashFlowPage() {
             />
           ) : null}
 
-          {latestTxns.data ? (
-            <LatestTransactionsCard
-              transactions={latestTxns.data.transactions}
-              categories={categories.data ?? []}
-              range={range}
-            />
+          {/* The mock's two-column row: latest transactions (1.25fr) beside the Home buying
+              glimpse (1fr) from `lg` up, stacked below. The card vanishes on its own whenever
+              the compute has no hero; the grid simply carries the transactions card alone. */}
+          {latestTxns.data !== undefined || glimpsePlan !== null ? (
+            <div className="mt-6 grid grid-cols-1 items-start gap-6 lg:grid-cols-[1.25fr_1fr]">
+              {latestTxns.data ? (
+                <LatestTransactionsCard
+                  transactions={latestTxns.data.transactions}
+                  categories={categories.data ?? []}
+                  range={range}
+                />
+              ) : null}
+              {glimpsePlan ? (
+                <HomeBuyingGlimpseCard plan={glimpsePlan} onPickRate={pickGlimpseRate} />
+              ) : null}
+            </div>
           ) : null}
 
           {leaks.data ? <BiggestLittleLeaksCard leaks={leaks.data.rows} range={range} /> : null}

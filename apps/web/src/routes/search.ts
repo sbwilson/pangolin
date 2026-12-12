@@ -187,3 +187,22 @@ export function validateForecastSearch(search: object): ForecastSearch {
   if (years === "1" || years === "2" || years === "5" || years === "10") out.years = years;
   return out as ForecastSearch;
 }
+
+/**
+ * `/planning/home-buying`'s carried rate: the pill the cash-flow glimpse had selected, so the
+ * planner opens its fresh Pangolin estimate at that rate (story HB-13 entry 8). No `?plan=`
+ * replay — the rate only.
+ */
+export interface HomeBuyingSearch {
+  readonly rate?: string;
+}
+
+/** The plain decimal-percent shape the compute's `ratePercentInput` accepts — HomeBuyingPage's
+ *  RATE_RE verbatim — so no quick-rate pill the handoff must carry (e.g. "6.575") is dropped. */
+const PILL_RATE = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
+
+/** Reads `/planning/home-buying`'s `?rate=`: a well-formed pill rate, else nothing. Any other name is dropped. */
+export function validateHomeBuyingSearch(search: object): HomeBuyingSearch {
+  const { rate } = search as Record<string, unknown>;
+  return typeof rate === "string" && PILL_RATE.test(rate) ? { rate } : {};
+}

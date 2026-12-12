@@ -16,6 +16,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HomeBuyingPlan, HomeBuyingPropertyCard, HomePlanView } from "../api.ts";
 import * as api from "../api.ts";
+import { parseSearch, stringifySearch, validateHomeBuyingSearch } from "../routes/search.ts";
 import { HomeBuyingPage } from "./HomeBuyingPage.tsx";
 
 vi.mock("../api.ts", async (importOriginal) => ({
@@ -160,16 +161,19 @@ function mockServer(): void {
   });
 }
 
-function renderPage() {
+function renderPage(url = "/planning/home-buying") {
   const root = createRootRoute();
   const page = createRoute({
     getParentRoute: () => root,
     path: "/planning/home-buying",
+    validateSearch: validateHomeBuyingSearch,
     component: HomeBuyingPage,
   });
   const router = createRouter({
     routeTree: root.addChildren([page]),
-    history: createMemoryHistory({ initialEntries: ["/planning/home-buying"] }),
+    parseSearch,
+    stringifySearch,
+    history: createMemoryHistory({ initialEntries: [url] }),
     isServer: false,
     origin: "http://localhost",
   });
@@ -232,6 +236,35 @@ describe("HomeBuyingPage", () => {
         seedBody({ annualRatePercent: "7.5", scenarios: [card(TODAY, "7.5")] }),
       ),
     );
+  });
+
+  it("opens at the rate the cash-flow glimpse carries as ?rate=", async () => {
+    // Today's 6.59 % makes 7.09 % a quick pill (today + 0.5); the echo applies what was asked.
+    vi.mocked(api.fetchHomeBuying).mockImplementation(async (overrides) => {
+      const rate = overrides.annualRatePercent ?? "6.59";
+      return plan({
+        inputs: { ...plan().inputs, annualRatePercent: rate, todayAnnualRatePercent: "6.59" },
+        hero: { ...plan().hero!, borrowCents: Math.round(Number(rate) * 10_000_000) },
+      });
+    });
+    renderPage("/planning/home-buying?rate=7.09");
+    await screen.findByTestId("hero-borrow");
+    // The `?rate=` intake seeds the fields at mount: the very first ask already carries it.
+    expect(vi.mocked(api.fetchHomeBuying).mock.calls[0]?.[0]).toEqual({
+      annualRatePercent: "7.09",
+    });
+    // The hero lands at the carried rate and the same pill sits pressed (the "same scenario"
+    // of the glimpse handoff, read as the same pill rate applied).
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("rate-pill-7.09").getAttribute("aria-pressed")).toBe("true"),
+    );
+    expect(screen.getByTestId("hero-borrow").textContent).toBe("$709,000");
+    // No default ask ever went out — every call, the seeded re-ask included, carries a rate.
+    expect(
+      vi
+        .mocked(api.fetchHomeBuying)
+        .mock.calls.every((call) => call[0]?.annualRatePercent !== undefined),
+    ).toBe(true);
   });
 
   it("keeps the last figures when a recalc fails", async () => {
