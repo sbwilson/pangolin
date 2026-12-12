@@ -2481,3 +2481,71 @@ export type HomeBuyingOverrides = Partial<{
 export async function fetchHomeBuying(overrides: HomeBuyingOverrides): Promise<HomeBuyingPlan> {
   return sendJson<HomeBuyingPlan>("POST", "/api/planning/home-buying", overrides);
 }
+
+// ---------------------------------------------------- Saved home-buying plans (story HB-9 entry 7)
+
+/**
+ * The headline stored with a saved plan (HB-9 "store the headline"): the three hero figures
+ * the server computed at save time. The only derived figures the row carries.
+ */
+export interface HomePlanHeadline {
+  readonly borrowCents: number;
+  readonly repaymentMonthlyCents: number;
+  readonly leftForActualLifeMonthlyCents: number;
+}
+
+/**
+ * The typed inputs a saved plan stores: `HomeBuyingOverrides` minus `calculatorAmountCents`
+ * (the calculator is never stored), plus the name of the card that was selected at save time
+ * and the top-level property choices folded into the row so a reopen replays the exact plan.
+ */
+export interface HomePlanInputs {
+  readonly takeHomeFortnightlyCents?: number | undefined;
+  readonly usualSpendingMonthlyCents?: number | undefined;
+  readonly depositCents?: number | undefined;
+  readonly homeCostsMonthlyCents?: number | undefined;
+  readonly termYears?: number | undefined;
+  readonly annualRatePercent?: string | undefined;
+  readonly bufferPercentagePoints?: string | undefined;
+  readonly livingExpensesMonthlyCents?: number | undefined;
+  readonly rentIncludedPercent?: string | undefined;
+  readonly cardRatePercentPerMonth?: string | undefined;
+  readonly dtiMultiple?: string | undefined;
+  readonly selectedScenarioName?: string | undefined;
+  readonly properties?: readonly HomeBuyingPropertyChoice[] | undefined;
+}
+
+/** One saved plan as the list answers it — everything a reopen replays; there is no GET-by-id. */
+export interface HomePlanView {
+  readonly id: string;
+  readonly name: string;
+  /** The save's instant, ISO text. */
+  readonly createdAt: string;
+  /** The stored typed rate — never a derived figure; `null` when the save stored none. */
+  readonly annualRatePercent: string | null;
+  readonly inputs: HomePlanInputs;
+  readonly scenarios: readonly HomeBuyingScenarioInput[];
+  readonly headline: HomePlanHeadline;
+}
+
+/** The body `saveHomePlan` sends: a name, the typed inputs, the cards and the top-level choices. */
+export interface HomePlanSaveBody {
+  readonly name: string;
+  readonly inputs: HomePlanInputs;
+  readonly scenarios?: readonly HomeBuyingScenarioInput[] | undefined;
+  readonly properties?: readonly HomeBuyingPropertyChoice[] | undefined;
+}
+
+/** The household's saved plans, newest first — the same rows for both partners (AD-28). */
+export async function fetchHomePlans(): Promise<HomePlanView[]> {
+  const res = await fetch("/api/planning/home-plans");
+  if (!res.ok) throw await apiError(res);
+  const { plans } = (await res.json()) as { plans: HomePlanView[] };
+  return plans;
+}
+
+/** Saves one plan (HB-9): the server recomputes the headline and appends a row — never updates. */
+export async function saveHomePlan(body: HomePlanSaveBody): Promise<HomePlanView> {
+  const { plan } = await sendJson<{ plan: HomePlanView }>("POST", "/api/planning/home-plans", body);
+  return plan;
+}

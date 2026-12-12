@@ -893,6 +893,17 @@ export {
   homeBuyingInput,
 } from "./planning/home-buying.ts";
 export {
+  type HomePlanHeadline,
+  type HomePlanInputs,
+  type HomePlanPropertyChoice,
+  type HomePlanSaveInput,
+  type HomePlanScenario,
+  type HomePlanView,
+  homePlanSaveInput,
+  listHomePlans,
+  saveHomePlan,
+} from "./planning/home-plans.ts";
+export {
   type GetPayAnchorInput,
   getPayAnchor,
   getPayAnchorInput,
@@ -1108,6 +1119,8 @@ export {
   type GoalRuleRow,
   type GoalRuleSource,
   type HandoffStatus,
+  type HomePlanRepo,
+  type HomePlanRow,
   IMPORT_BATCH_STATUSES,
   IMPORT_HANDOFF_STATUSES,
   IMPORT_ROW_STATUSES,

@@ -14,18 +14,24 @@ import {
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HomeBuyingPlan, HomeBuyingPropertyCard } from "../api.ts";
+import type { HomeBuyingPlan, HomeBuyingPropertyCard, HomePlanView } from "../api.ts";
 import * as api from "../api.ts";
 import { HomeBuyingPage } from "./HomeBuyingPage.tsx";
 
 vi.mock("../api.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api.ts")>()),
   fetchHomeBuying: vi.fn(),
+  fetchHomePlans: vi.fn(),
+  saveHomePlan: vi.fn(),
 }));
 
 afterEach(() => cleanup());
 beforeEach(() => {
   vi.resetAllMocks();
+  // The Saved-plans card fetches on mount, so every test needs the list to answer; the
+  // default household has nothing saved (the pinned empty state), and a save succeeds.
+  vi.mocked(api.fetchHomePlans).mockResolvedValue([]);
+  vi.mocked(api.saveHomePlan).mockResolvedValue(savedView());
 });
 
 const plan = (over: Partial<HomeBuyingPlan> = {}): HomeBuyingPlan => ({
@@ -110,6 +116,24 @@ const seedBody = (over: Record<string, unknown> = {}) => ({
 
 /** The body of the most recent ask. */
 const lastBody = () => vi.mocked(api.fetchHomeBuying).mock.calls.at(-1)?.[0];
+
+// ———— Saved-plan helpers (story HB-9 entry 7) ————
+
+/** One stored row as the list answers it; the defaults replay the seeded page's own body. */
+const savedView = (over: Partial<HomePlanView> = {}): HomePlanView => ({
+  id: "plan-1",
+  name: "First look, Oct 2026",
+  createdAt: "2026-10-05T21:42:00.000Z",
+  annualRatePercent: "6.5",
+  inputs: { takeHomeFortnightlyCents: 705_000, termYears: 30, annualRatePercent: "6.5" },
+  scenarios: [card(TODAY, "6.5")],
+  headline: {
+    borrowCents: 154_000_000,
+    repaymentMonthlyCents: 1_027_500,
+    leftForActualLifeMonthlyCents: 500_000,
+  },
+  ...over,
+});
 
 /**
  * A mock server for the scenarios: rows in request order, and the hero's figure driven by the
@@ -1130,5 +1154,175 @@ describe("owned properties card (story HB-7 entry 6)", () => {
     renderPage();
     await screen.findByTestId("hero-card");
     expect(screen.queryByTestId("properties-card")).toBeNull();
+  });
+});
+
+// ———— Saved plans (story HB-9 entry 7) ————
+
+describe("Saved plans", () => {
+  it("shows the pinned copy and gates Save on a name and a hero", async () => {
+    vi.mocked(api.fetchHomePlans).mockResolvedValue([]);
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(plan());
+    renderPage();
+    await screen.findByTestId("hero-card");
+    expect(screen.getByTestId("saved-plans-card").textContent).toContain(
+      "Shared: either of you can reopen a plan and see it beside today\u2019s numbers.",
+    );
+    expect(screen.getByTestId("saved-plans-empty").textContent).toBe(
+      "No saved plans yet. Save this one to compare next time.",
+    );
+    expect(screen.getByTestId("plan-name-input").getAttribute("placeholder")).toBe(
+      "First look, Oct 2026",
+    );
+    // A hero alone is not enough — the name gates the button…
+    expect((screen.getByTestId("save-plan") as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.type(screen.getByTestId("plan-name-input"), "Autumn look");
+    expect((screen.getByTestId("save-plan") as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByTestId("plan-name-input") as HTMLInputElement).value).toBe("Autumn look");
+    // …and without a hero (the empty planner) the plan cannot be saved at all.
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(plan({ hero: null, status: "empty" }));
+    // The displayed plan only changes when the page asks again — nudge the rate to re-ask.
+    await userEvent.type(screen.getByTestId("rate-input"), "6");
+    await vi.waitFor(() =>
+      expect((screen.getByTestId("save-plan") as HTMLButtonElement).disabled).toBe(true),
+    );
+    expect(screen.getByTestId("save-plan").textContent).toBe("Save plan");
+  });
+
+  it("saves the live body and lists the new row newest-first", async () => {
+    vi.mocked(api.fetchHomePlans).mockResolvedValueOnce([]).mockResolvedValueOnce([savedView()]);
+    mockServer();
+    renderPage();
+    await screen.findByTestId("hero-borrow");
+    // Let the seed settle so the save body carries the "Today\u2019s rate" card.
+    await vi.waitFor(() => expect(lastBody()).toEqual(seedBody()));
+    await userEvent.type(screen.getByTestId("plan-name-input"), "First look, Oct 2026");
+    await userEvent.click(screen.getByTestId("save-plan"));
+    // The body mirrors the live request: typed money absent (all derived), the selected
+    // card's rate/term top-level, its choices top-level too, and the card's name for reopen.
+    await vi.waitFor(() =>
+      expect(api.saveHomePlan).toHaveBeenCalledWith({
+        name: "First look, Oct 2026",
+        inputs: { annualRatePercent: "6.5", termYears: 30, selectedScenarioName: TODAY },
+        scenarios: [card(TODAY, "6.5")],
+        properties: [],
+      }),
+    );
+    // The list refetch lands the new row: name, saved date, headline borrow and stored rate.
+    await vi.waitFor(() => expect(screen.queryByTestId("saved-plans-empty")).toBeNull());
+    const row = screen.getByTestId("saved-plan-plan-1");
+    expect(row.textContent).toContain("First look, Oct 2026");
+    expect(row.textContent).toContain("borrow ~$1,540,000 at 6.5%");
+    expect(screen.getByTestId("open-plan-plan-1")).toBeTruthy();
+    // The draft clears after a save that landed.
+    expect((screen.getByTestId("plan-name-input") as HTMLInputElement).value).toBe("");
+    // No delete or rename affordance exists anywhere on the row.
+    expect(row.querySelector("button:not([data-testid^='open-plan-'])")).toBeNull();
+  });
+
+  it("reports a failed save and keeps the list untouched", async () => {
+    vi.mocked(api.fetchHomePlans).mockResolvedValue([]);
+    vi.mocked(api.saveHomePlan).mockRejectedValue(new Error("nope"));
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(plan());
+    renderPage();
+    await screen.findByTestId("hero-card");
+    await userEvent.type(screen.getByTestId("plan-name-input"), "Doomed plan");
+    await userEvent.click(screen.getByTestId("save-plan"));
+    await vi.waitFor(() => expect(screen.getByTestId("save-error")).toBeTruthy());
+    expect(screen.queryByTestId("saved-plans-empty")).toBeTruthy();
+  });
+
+  it("reopens with exact cents, merges the stored top-level choices, and compares", async () => {
+    const view = savedView({
+      name: "Autumn plan",
+      annualRatePercent: "7",
+      inputs: {
+        // 705 050: whole-dollar echo would round this away and replay a different plan.
+        takeHomeFortnightlyCents: 705_050,
+        termYears: 30,
+        annualRatePercent: "7",
+        selectedScenarioName: "Higher",
+        properties: [{ id: "prop-haw", choice: "equity" }],
+      },
+      scenarios: [
+        card(TODAY, "6.5"),
+        card("Higher", "7", 30, { properties: [{ id: "prop-haw", choice: "equity" }] }),
+      ],
+    });
+    vi.mocked(api.fetchHomePlans).mockResolvedValue([view]);
+    mockServer();
+    renderPage();
+    await screen.findByTestId("hero-borrow");
+    await userEvent.click(screen.getByTestId("open-plan-plan-1"));
+    // The replayed ask: exact cents, the stored cards, the named card's rate/term and its
+    // merged top-level choices.
+    await vi.waitFor(() =>
+      expect(lastBody()).toEqual({
+        takeHomeFortnightlyCents: 705_050,
+        annualRatePercent: "7",
+        termYears: 30,
+        scenarios: [
+          card(TODAY, "6.5"),
+          card("Higher", "7", 30, { properties: [{ id: "prop-haw", choice: "equity" }] }),
+        ],
+        properties: [{ id: "prop-haw", choice: "equity" }],
+      }),
+    );
+    // The field echoes the exact cent value, not a whole-dollar rounding.
+    expect((screen.getByTestId("take-home-input") as HTMLInputElement).value).toBe("7050.5");
+    // Selection restores by stored name — the "Higher" card drives the hero.
+    expect(screen.getByTestId("scenario-select-1").getAttribute("aria-pressed")).toBe("true");
+    // The saved headline sits beside today's recalculation (rate 7 → mock hero $700,000).
+    const compare = screen.getByTestId("compare-borrow").textContent ?? "";
+    expect(compare).toContain("Saved");
+    expect(compare).toContain("$1,540,000");
+    expect(compare).toContain("Today");
+    expect(compare).toContain("$700,000");
+    expect(screen.getByTestId("compare-repayment")).toBeTruthy();
+    expect(screen.getByTestId("compare-left")).toBeTruthy();
+    // Close comparison drops the tiles but keeps the page state.
+    await userEvent.click(screen.getByTestId("close-comparison"));
+    expect(screen.queryByTestId("compare-borrow")).toBeNull();
+    expect((screen.getByTestId("take-home-input") as HTMLInputElement).value).toBe("7050.5");
+  });
+
+  it("warns when a saved choice is no longer shared — top-level only included", async () => {
+    const view = savedView({
+      // The choice lives only at the top level: a row saved straight through the API.
+      inputs: {
+        annualRatePercent: "6.5",
+        termYears: 30,
+        properties: [{ id: "prop-haw", choice: "equity" }],
+      },
+      scenarios: [card(TODAY, "6.5")],
+    });
+    vi.mocked(api.fetchHomePlans).mockResolvedValue([view]);
+    // The response's world no longer shares Hawthorne: no properties view carries the id.
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(plan());
+    renderPage();
+    await screen.findByTestId("hero-card");
+    expect(screen.queryByTestId("dropped-inputs-warning")).toBeNull();
+    await userEvent.click(screen.getByTestId("open-plan-plan-1"));
+    await vi.waitFor(() => expect(screen.getByTestId("compare-borrow")).toBeTruthy());
+    expect(screen.getByTestId("dropped-inputs-warning").textContent).toBe(
+      "Some inputs are no longer shared",
+    );
+  });
+
+  it("stays quiet while every saved choice is still shared", async () => {
+    const view = savedView({
+      inputs: {
+        annualRatePercent: "6.5",
+        termYears: 30,
+        properties: [{ id: "prop-haw", choice: "equity" }],
+      },
+    });
+    vi.mocked(api.fetchHomePlans).mockResolvedValue([view]);
+    vi.mocked(api.fetchHomeBuying).mockResolvedValue(plan({ properties: [PROP_HAW] }));
+    renderPage();
+    await screen.findByTestId("hero-card");
+    await userEvent.click(screen.getByTestId("open-plan-plan-1"));
+    await vi.waitFor(() => expect(screen.getByTestId("compare-borrow")).toBeTruthy());
+    expect(screen.queryByTestId("dropped-inputs-warning")).toBeNull();
   });
 });

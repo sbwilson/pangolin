@@ -1,23 +1,27 @@
-// `/planning/home-buying` (stories 15.1 + 15.3, HB-8 scenarios, HB-7 owned properties): the
-// lender-style borrowing hero on shared data. Every figure is the server's; the web only
-// formats and relays (HB-12) —
+// `/planning/home-buying` (stories 15.1 + 15.3, HB-8 scenarios, HB-7 owned properties, HB-9
+// saved plans): the lender-style borrowing hero on shared data. Every figure is the server's;
+// the web only formats and relays (HB-12) —
 // typed fields, the rate slider, the five assumption chips and the scenario cards post debounced
 // asks, the last plan stays on screen while one is in flight (dimmed to 60%), and a failed
 // recalc keeps the last figures with one plain message. The scenarios (story HB-8 entry 4) are
 // page state only: the selected card's rate/term ride the existing top-level overrides, the
 // `scenarios` array adds the rows the Scenarios card shows, and each card keeps its own
 // property choices (entry 6) — flipping "Use equity | Sell it" moves the selected card's map,
-// which rides the top level as the rate and term do. Saved plans are a later entry and
-// deliberately absent.
-import { useEffect, useMemo, useRef, useState } from "react";
+// which rides the top level as the rate and term do. Saved plans (story HB-9 entry 7) store
+// what the person typed, the cards and the server's headline; reopening replays the stored body
+// through the same compute and puts the saved headline beside today's recalculation.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   HomeBuyingOverrides,
   HomeBuyingPropertyCard,
   HomeBuyingPropertyChoice,
   HomeBuyingScenarioInput,
   HomeBuyingStressView,
+  HomePlanSaveBody,
+  HomePlanView,
   ScenarioRow,
 } from "../api.ts";
+import { fetchHomePlans, saveHomePlan } from "../api.ts";
 import { MascotIcon } from "../components/MascotLogo.tsx";
 import { useHomeBuying } from "../hooks/useHomeBuying.ts";
 import { formatWholeDollars, parseCents } from "../lib/money.ts";
@@ -77,10 +81,11 @@ function buildOverrides(fields: TypedFields): HomeBuyingOverrides {
 }
 
 // ———— Scenario cards (story HB-8 entry 4) ————
-// Page state only, never stored (saved plans are entry 8). The selected card's rate and term
-// are what the request sends top-level — the hero path from 15.1 is untouched; the `scenarios`
-// array only adds the response rows the cards echo. Junk typed mid-edit never reaches the
-// wire: each field falls back to the last value the server applied at that index.
+// Page state — and since HB-9 entry 7 the set of cards is saved with a plan and rebuilt from
+// the stored rows on reopen. The selected card's rate and term are what the request sends
+// top-level — the hero path from 15.1 is untouched; the `scenarios` array only adds the
+// response rows the cards echo. Junk typed mid-edit never reaches the wire: each field falls
+// back to the last value the server applied at that index.
 
 /** One scenario card as the page holds it; every figure stays the person's raw text. */
 interface Scenario {
@@ -155,6 +160,55 @@ interface UndoRemoval {
   readonly scenario: Scenario;
   readonly index: number;
   readonly selectedId: string;
+}
+
+// ———— Saved plans (story HB-9 entry 7) ————
+// The row is the server's: typed inputs, cards and the headline triple it computed at save
+// time. The page only replays the stored body through the existing compute ask — no client
+// money math (HB-12) — and lines the saved triple up beside today's figures.
+
+/** The row meta's timestamp: the mockup's "5 Oct 2026, 9:42 pm". */
+function savedPlanTime(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime())
+    ? iso
+    : date.toLocaleString("en-AU", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+      });
+}
+
+/** Saved vs today for one headline figure — the reopened plan's side-by-side stat tiles. */
+function CompareTile({
+  title,
+  savedCents,
+  todayCents,
+  testid,
+}: {
+  readonly title: string;
+  readonly savedCents: number;
+  readonly todayCents: number | null;
+  readonly testid: string;
+}) {
+  return (
+    <div className="rounded-lg border border-border bg-background p-3" data-testid={testid}>
+      <div className="text-xs font-medium text-muted-foreground">{title}</div>
+      <div className="mt-1 flex items-baseline justify-between gap-2 text-sm tabular-nums">
+        <span className="text-muted-foreground">Saved</span>
+        <b className="text-primary">{formatWholeDollars(savedCents)}</b>
+      </div>
+      <div className="mt-0.5 flex items-baseline justify-between gap-2 text-sm tabular-nums">
+        <span className="text-muted-foreground">Today</span>
+        <span className="font-semibold text-foreground">
+          {todayCents === null ? "—" : formatWholeDollars(todayCents)}
+        </span>
+      </div>
+    </div>
+  );
 }
 
 const PILL =
@@ -887,7 +941,9 @@ function LenderChip<V>(props: {
  * carries the lender-style borrow figure, the "place up to" deposit line, the rate slider
  * (4–10%, step 0.05, slide or type) and the repayment / left-for-actual-life tiles; below sit
  * the "Lender-style estimate" card — five clickable assumption chips and the Simple /
- * Lender-style / Debt-to-income tiles — the tagged inputs card and the repayment calculator.
+ * Lender-style / Debt-to-income tiles — the tagged inputs card, the repayment calculator and
+ * the "Saved plans" card (story HB-9 entry 7): save what the planner holds, reopen a stored
+ * plan and see its headline beside today's recalculation.
  * No shared income opens the empty planner; no headroom earns a plain warning instead of a
  * hero number.
  */
@@ -907,6 +963,21 @@ export function HomeBuyingPage() {
   const [undoRemoval, setUndoRemoval] = useState<UndoRemoval | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seededRef = useRef(false);
+  // Saved plans (story HB-9 entry 7): the shared rows, the draft name beside "Save plan",
+  // and the row whose headline sits beside today's recalculation. A failed list read simply
+  // leaves the pinned empty state.
+  const [savedPlans, setSavedPlans] = useState<HomePlanView[]>([]);
+  const [nameDraft, setNameDraft] = useState("");
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [openedPlan, setOpenedPlan] = useState<HomePlanView | null>(null);
+  const loadPlans = useCallback(() => {
+    fetchHomePlans()
+      .then(setSavedPlans)
+      .catch(() => setSavedPlans([]));
+  }, []);
+  useEffect(() => {
+    loadPlans();
+  }, [loadPlans]);
 
   const selectedIndex = Math.max(
     0,
@@ -1070,6 +1141,157 @@ export function HomeBuyingPage() {
     setScenarios(next);
     setSelectedId(removal.selectedId);
   };
+
+  /**
+   * Save the planner as it stands (story HB-9 entry 7): insert-only, so "save a change" is
+   * simply saving again. The body mirrors the live request — typed money, the selected card's
+   * rate/term (via `overrides`), the chips, the cards and the selected card's choices — minus
+   * the calculator amount, which is never stored. The server refuses (400) while there is no
+   * hero, which the disabled button already mirrors.
+   */
+  const saveNow = async () => {
+    const name = nameDraft.trim();
+    if (hero === null || name === "") return;
+    setSaveFailed(false);
+    const {
+      properties: topChoices,
+      scenarios: scenarioWire,
+      calculatorAmountCents: _calculator,
+      ...typed
+    } = overrides;
+    const body: HomePlanSaveBody = {
+      name,
+      inputs: {
+        ...typed,
+        ...(selected === undefined ? {} : { selectedScenarioName: selected.name }),
+      },
+      ...(scenarioWire === undefined ? {} : { scenarios: scenarioWire }),
+      ...(topChoices === undefined ? {} : { properties: topChoices }),
+    };
+    try {
+      await saveHomePlan(body);
+    } catch {
+      setSaveFailed(true);
+      return;
+    }
+    setNameDraft("");
+    // The list refresh carries its own catch inside `loadPlans`: a save that landed must not
+    // read as failed just because the refetch did not.
+    loadPlans();
+  };
+
+  /**
+   * Reopen a saved plan (HB-9): its stored body becomes the live ask and its headline is put
+   * beside today's recalculation. Echoes ride exact cents — `String(cents / 100)` round-trips
+   * every cent through `parseMoney`, where a whole-dollar echo would lose them and the replay
+   * would ask for a different plan than the one that produced the stored headline.
+   */
+  const openPlan = (view: HomePlanView) => {
+    // A parked Undo or an open editor must not survive underneath replaced cards.
+    if (undoTimerRef.current !== null) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    setUndoRemoval(null);
+    setEditingChip(null);
+    setEditingNameId(null);
+    setEditingSwingId(null);
+
+    const stored = view.inputs;
+    const centsText = (cents: number | undefined): string | undefined =>
+      cents === undefined ? undefined : String(cents / 100);
+    const takeHome = centsText(stored.takeHomeFortnightlyCents);
+    const usualSpending = centsText(stored.usualSpendingMonthlyCents);
+    const deposit = centsText(stored.depositCents);
+    const homeCosts = centsText(stored.homeCostsMonthlyCents);
+    setFields({
+      ...(takeHome === undefined ? {} : { takeHome }),
+      ...(usualSpending === undefined ? {} : { usualSpending }),
+      ...(deposit === undefined ? {} : { deposit }),
+      ...(homeCosts === undefined ? {} : { homeCosts }),
+    });
+    setChipEdits({
+      ...(stored.bufferPercentagePoints === undefined
+        ? {}
+        : { bufferPercentagePoints: stored.bufferPercentagePoints }),
+      ...(stored.livingExpensesMonthlyCents === undefined
+        ? {}
+        : { livingExpensesMonthlyCents: stored.livingExpensesMonthlyCents }),
+      ...(stored.rentIncludedPercent === undefined
+        ? {}
+        : { rentIncludedPercent: stored.rentIncludedPercent }),
+      ...(stored.cardRatePercentPerMonth === undefined
+        ? {}
+        : { cardRatePercentPerMonth: stored.cardRatePercentPerMonth }),
+      ...(stored.dtiMultiple === undefined ? {} : { dtiMultiple: stored.dtiMultiple }),
+    });
+
+    const cards = view.scenarios;
+    if (cards.length > 0) {
+      const built: Scenario[] = cards.map((s) => ({
+        id: nextScenarioId(),
+        name: s.name,
+        rate: s.annualRatePercent,
+        lastRate: s.annualRatePercent,
+        variability: s.rateVariabilityPercent ?? "",
+        term: String(s.termYears),
+        lastTerm: s.termYears,
+        propertyChoices: Object.fromEntries(
+          (s.properties ?? []).map((p) => [p.id, p.choice] as const),
+        ),
+      }));
+      // The selected card is restored by its stored name — a twin rate cannot tell cards
+      // apart — and an unknown or absent name falls back to the first card.
+      const at = built.findIndex((s) => s.name === stored.selectedScenarioName);
+      const index = at < 0 ? 0 : at;
+      // Loopback #1: the stored top-level choices were the selected card's picks at save
+      // time — merge them back in so the replay's top level equals the saved body's.
+      const topPicks = stored.properties ?? [];
+      if (topPicks.length > 0) {
+        const chosen = built[index]!;
+        built[index] = {
+          ...chosen,
+          propertyChoices: {
+            ...chosen.propertyChoices,
+            ...Object.fromEntries(topPicks.map((p) => [p.id, p.choice] as const)),
+          },
+        };
+      }
+      seededRef.current = true; // the replay IS the state — never seed over it
+      setScenarios(built);
+      setSelectedId(built[index]!.id);
+    } else {
+      // No cards stored: a typed rate/term rides the free fields again, and the normal
+      // seed may still open a "Today's rate" card from today's recalculation.
+      setFields((before) => ({
+        ...before,
+        ...(stored.annualRatePercent === undefined
+          ? {}
+          : { annualRatePercent: stored.annualRatePercent }),
+        ...(stored.termYears === undefined ? {} : { termYears: String(stored.termYears) }),
+      }));
+      setScenarios([]);
+      setSelectedId(null);
+    }
+    setOpenedPlan(view);
+  };
+
+  // Drop detection (HB-9): the saved property choices — cards and stored top level — that no
+  // longer sit on a shared card in the response. Generic message only; private names never
+  // reach the diff (the response itself names nothing private, 15.6's muted rule). No response
+  // yet means no shared set to diff against — like the comparison tiles, nothing compares
+  // until the compute lands, so a row opened before it cannot flash every choice as dropped.
+  const droppedInputs = useMemo(() => {
+    if (openedPlan === null || plan === null) return false;
+    const shared = new Set<string>();
+    for (const view of plan?.properties ?? []) {
+      if (!("muted" in view)) shared.add(view.id);
+    }
+    const storedIds: string[] = [];
+    for (const p of openedPlan.inputs.properties ?? []) storedIds.push(p.id);
+    for (const s of openedPlan.scenarios) for (const p of s.properties ?? []) storedIds.push(p.id);
+    return storedIds.some((id) => !shared.has(id));
+  }, [openedPlan, plan]);
 
   const setField = (key: FieldKey) => (text: string) =>
     setFields((before) => ({ ...before, [key]: text }));
@@ -1680,6 +1902,137 @@ export function HomeBuyingPage() {
             testid="calc-fortnightly"
           />
         </div>
+      </div>
+
+      {/* Saved plans (story HB-9 entry 7): last on the card stack like the mockup. The name
+          field and "Save plan" post the live request body; each row replays its stored body
+          through the same compute and lines its headline up beside today's figures. There is
+          no delete or rename — a change is a new save. */}
+      <div
+        className="mt-4 rounded-xl border border-border bg-card p-4"
+        data-testid="saved-plans-card"
+      >
+        <h3 className="m-0 text-sm font-semibold">Saved plans</h3>
+        <p className="m-0 mt-1 text-xs text-muted-foreground">
+          Shared: either of you can reopen a plan and see it beside today&#8217;s numbers.
+        </p>
+        <div className="mt-3 flex items-center gap-2">
+          <input
+            type="text"
+            value={nameDraft}
+            onChange={(event) => setNameDraft(event.target.value)}
+            placeholder="First look, Oct 2026"
+            aria-label="Plan name"
+            maxLength={80}
+            className="min-w-0 flex-1 rounded-lg border border-border bg-background px-2 py-1.5 text-sm outline-none"
+            data-testid="plan-name-input"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              void saveNow();
+            }}
+            disabled={hero === null || nameDraft.trim() === ""}
+            className="shrink-0 rounded-lg bg-primary px-3 py-1.5 text-sm font-semibold text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50"
+            data-testid="save-plan"
+          >
+            Save plan
+          </button>
+        </div>
+        {saveFailed && (
+          <p className="m-0 mt-2 text-sm text-destructive" role="alert" data-testid="save-error">
+            Couldn&#8217;t save the plan. Try again.
+          </p>
+        )}
+        {savedPlans.length === 0 ? (
+          <p className="m-0 mt-3 text-xs text-muted-foreground" data-testid="saved-plans-empty">
+            No saved plans yet. Save this one to compare next time.
+          </p>
+        ) : (
+          <ul className="m-0 mt-3 flex list-none flex-col gap-2 p-0">
+            {savedPlans.map((saved) => (
+              <li key={saved.id} data-testid={`saved-plan-${saved.id}`}>
+                <div
+                  className={cn(
+                    "flex items-center gap-3 rounded-xl border border-border bg-background p-3",
+                    openedPlan?.id === saved.id && "border-primary",
+                  )}
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold">{saved.name}</div>
+                    <div className="mt-0.5 text-xs tabular-nums text-muted-foreground">
+                      Saved {savedPlanTime(saved.createdAt)} &#183; borrow ~
+                      {formatWholeDollars(saved.headline.borrowCents)}
+                      {saved.annualRatePercent === null ? "" : ` at ${saved.annualRatePercent}%`}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openPlan(saved)}
+                    aria-label={`Open ${saved.name}`}
+                    className="ml-auto shrink-0 rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    data-testid={`open-plan-${saved.id}`}
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M9 6l6 6-6 6" />
+                    </svg>
+                  </button>
+                </div>
+                {openedPlan?.id === saved.id && (
+                  <>
+                    {droppedInputs && (
+                      <p
+                        className="m-0 mt-2 text-xs text-muted-foreground"
+                        role="status"
+                        data-testid="dropped-inputs-warning"
+                      >
+                        Some inputs are no longer shared
+                      </p>
+                    )}
+                    <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <CompareTile
+                        title="Borrow"
+                        savedCents={saved.headline.borrowCents}
+                        todayCents={hero?.borrowCents ?? null}
+                        testid="compare-borrow"
+                      />
+                      <CompareTile
+                        title="Repayments"
+                        savedCents={saved.headline.repaymentMonthlyCents}
+                        todayCents={hero?.repaymentMonthlyCents ?? null}
+                        testid="compare-repayment"
+                      />
+                      <CompareTile
+                        title="Left to live on"
+                        savedCents={saved.headline.leftForActualLifeMonthlyCents}
+                        todayCents={hero?.leftForActualLifeMonthlyCents ?? null}
+                        testid="compare-left"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setOpenedPlan(null)}
+                      className="mt-2 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-semibold text-foreground hover:bg-muted"
+                      data-testid="close-comparison"
+                    >
+                      Close comparison
+                    </button>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
       {/* The Undo toast for a removed card (the GoalsPage idiom): ~10 s, and Undo restores the
           card at its original index with the selection. */}

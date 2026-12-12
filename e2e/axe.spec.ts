@@ -1044,6 +1044,10 @@ test.describe("WCAG 1.4.10 320 px reflow audit", () => {
           // And the owned-properties card (story HB-7) answers the same ask: wait its
           // segments and dl rows into the overflow read and the axe audit below.
           await expect(page.getByTestId("properties-card")).toBeVisible();
+          // And the saved-plans card (story HB-9) fetches its list on mount: wait it in so
+          // the 320 px reflow read and the axe audit see the name field, the button and the
+          // rows or the empty copy the household actually has.
+          await expect(page.getByTestId("saved-plans-card")).toBeVisible();
         }
 
         const overflow = await page.evaluate(() => ({

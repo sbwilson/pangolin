@@ -395,6 +395,19 @@ export const MANIFEST: readonly ManifestEntry[] = [
       properties: [],
     }),
   },
+  // Story HB-9 entry 7: the saved plans are household-shared rows (AD-28 — no person scope, only
+  // a `created_by` note), so the GET replays as B in both worlds and answers `{plans: []}`: the
+  // suite never saves, and A's private data moves nothing the rows could carry.
+  read("/api/planning/home-plans"),
+  // Saving is a household insert with no id in the body — no slot to aim A's private ids at, so
+  // the probes pass it by. The sample types its own take-home (a hero in any world); row parity
+  // and the audit live in `home-buying-seed.test.ts`, and read-only demo mode answers 409.
+  write("POST", "/api/planning/home-plans", {
+    body: () => ({
+      name: "Privacy probe",
+      inputs: { takeHomeFortnightlyCents: 705_000, termYears: 30, annualRatePercent: "6.5" },
+    }),
+  }),
   read("/api/ledger/transactions"),
   // Search: the list filtered by `q` through the FTS5 index; the hidden-name and scoped-name
   // exclusion is applied on the viewer's projection at query time, never stored in the index.

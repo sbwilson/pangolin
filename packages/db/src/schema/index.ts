@@ -30,6 +30,7 @@ export {
   goalRule,
   planningSetting,
 } from "./goal.ts";
+export { homePlan } from "./home-plan.ts";
 export { householdSettings } from "./household-settings.ts";
 export { importBatch } from "./import-batch.ts";
 export { importHandoff } from "./import-handoff.ts";

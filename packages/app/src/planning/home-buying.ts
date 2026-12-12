@@ -48,7 +48,7 @@ const StressDecimal = Decimal.clone({ precision: 40, rounding: Decimal.ROUND_HAL
 export type HomeBuyingSource = "fromPangolin" | "typed";
 
 /** A decimal string clamped to `[min, max]` — the lender-override idiom (story 15.3). */
-function boundedPercent(min: string, max: string) {
+export function boundedPercent(min: string, max: string) {
   return ratePercentInput.refine(
     (value) =>
       !new Decimal(value).minus(min).isNegative() && !new Decimal(max).minus(value).isNegative(),
@@ -74,7 +74,7 @@ const propertyChoiceInput = z
  * The property choices (story HB-7 entry 6): at most one per property — a repeated id keeps its
  * last choice. Order carries no meaning; the view lists properties oldest-first regardless.
  */
-const propertyChoicesInput = z.array(propertyChoiceInput);
+export const propertyChoicesInput = z.array(propertyChoiceInput);
 
 /**
  * One named scenario (story HB-8 entry 4): the rate, term and variability a card holds. The
@@ -83,7 +83,7 @@ const propertyChoicesInput = z.array(propertyChoiceInput);
  * `properties` (entry 6) are this card's own choices: an absent array picks nothing, and the
  * row re-runs the lender walk with nothing — the hero follows the top-level choices instead.
  */
-const homeBuyingScenarioInput = z
+export const homeBuyingScenarioInput = z
   .object({
     /** The card's name, 1–40 characters. */
     name: z.string().trim().min(1, { message: "Enter the scenario name" }).max(40),

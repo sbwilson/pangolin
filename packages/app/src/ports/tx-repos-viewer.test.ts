@@ -44,6 +44,7 @@ const SCOPED_REPOS = [
 const UNSCOPED_REPOS: Readonly<Record<string, string>> = {
   householdSettings: "one household-wide row",
   fyConfig: "household-wide per-FY values (AD-10), shared by both partners",
+  homePlans: "saved home-buying plans (HB-9 entry 7), shared by both partners (AD-28)",
   person: "the household's two people, no ledger data",
   users: "logins and enrolment, no ledger data",
   setupLinks: "household setup links",

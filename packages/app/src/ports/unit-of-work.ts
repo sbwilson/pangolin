@@ -2387,6 +2387,34 @@ export interface FyConfigRepo {
   upsert(row: FyConfigRow): void;
 }
 
+/**
+ * `home_plan` (story HB-9 entry 7): one saved home-buying plan, shared by both partners
+ * (AD-28 — no person scope). Only the planning use cases write, and only ever by insert:
+ * a change to a plan is a new row. The three JSON columns carry exactly what the save
+ * stores — typed inputs (top-level property choices folded in), the scenario cards, and
+ * the headline triple the server recomputed at save time (D4/AD-11's closed list).
+ */
+export interface HomePlanRow {
+  readonly id: string;
+  readonly name: string;
+  /** Who saved it; provenance only — the row reads identically for both partners. */
+  readonly createdBy: string;
+  readonly inputsJson: string;
+  readonly scenariosJson: string;
+  readonly headlineJson: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  /** Soft delete per the data-model convention; no route uses it this entry. */
+  readonly deletedAt: string | null;
+}
+
+/** `home_plan` (story HB-9 entry 7): insert-only, listed newest-first, shared by both. */
+export interface HomePlanRepo {
+  insert(row: HomePlanRow): void;
+  /** The rows not soft-deleted, newest first (`createdAt`, then `id`). */
+  list(): HomePlanRow[];
+}
+
 /** Repositories bound to one open transaction. They throw once that transaction has ended. */
 export interface TxRepos {
   readonly householdSettings: HouseholdSettingsRepo;
@@ -2437,6 +2465,7 @@ export interface TxRepos {
   readonly goalAdjustments: GoalAdjustmentRepo;
   readonly planningSettings: PlanningSettingRepo;
   readonly fyConfig: FyConfigRepo;
+  readonly homePlans: HomePlanRepo;
 }
 
 /** The read-only subset of `TxRepos`, for queries. */
@@ -2552,6 +2581,7 @@ export interface ReadRepos {
   >;
   readonly planningSettings: Pick<PlanningSettingRepo, "get">;
   readonly fyConfig: Pick<FyConfigRepo, "get" | "listForFy">;
+  readonly homePlans: Pick<HomePlanRepo, "list">;
 }
 
 export interface UnitOfWork {

@@ -68,6 +68,7 @@ let dir: string;
 let db: Db;
 let seed: { today: string; expectations: Record<string, unknown> };
 let app: ReturnType<typeof createApp>;
+let deps: AppDeps;
 
 function fakeGateway(): AuthGateway {
   return {
@@ -131,7 +132,7 @@ beforeAll(() => {
   const clock = fixedClockAt(seed.today);
   linkSeed(createUnitOfWork(db), { clock, newId: createIdGenerator() }, seedJson);
 
-  const deps: AppDeps = {
+  deps = {
     systemHealth: createSystemHealthRepo(db),
     uow: createUnitOfWork(db),
     clock,
@@ -775,5 +776,258 @@ describe("owned properties on the seeded world (story HB-7 entry 6)", () => {
       expect(status).toBe(400);
     }
     expect(auditCount()).toBe(before);
+  });
+});
+
+// ———— Saved plans on the seeded world (story HB-9 entry 7) ————
+// The tests below share one database, run in order, and count rows rather than assert exact
+// lists — no delete route exists, so the world only ever grows. Names are unique per test.
+// The cents reuse the pins above: default hero 30 841 966 at the seeded 6.5 %; the equity
+// pick on Hawthorne Street moves the walk by its hand-computed −92 000 of headroom.
+describe("saved plans on the seeded world (story HB-9 entry 7)", () => {
+  /** The save ask — a real write, so it posts the Origin the CSRF guard expects. */
+  async function savePlan(body: unknown, user = "user-a"): Promise<{ status: number; body: any }> {
+    const res = await app.request("http://localhost:3000/api/planning/home-plans", {
+      method: "POST",
+      headers: {
+        cookie: `session=${user}`,
+        origin: "http://localhost:3000",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  }
+
+  async function listPlans(user = "user-a"): Promise<{ status: number; body: any }> {
+    const res = await app.request("http://localhost:3000/api/planning/home-plans", {
+      headers: { cookie: `session=${user}`, origin: "http://localhost:3000" },
+    });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  }
+
+  const planRowByName = (name: string) =>
+    db
+      .prepare(
+        "SELECT id, name, created_by, inputs_json, scenarios_json, headline_json, created_at, updated_at, deleted_at FROM home_plan WHERE name = ?",
+      )
+      .get(name) as
+      | {
+          id: string;
+          name: string;
+          created_by: string;
+          inputs_json: string;
+          scenarios_json: string;
+          headline_json: string;
+          created_at: string;
+          updated_at: string;
+          deleted_at: string | null;
+        }
+      | undefined;
+
+  const triple = (hero: {
+    borrowCents: number;
+    repaymentMonthlyCents: number;
+    leftForActualLifeMonthlyCents: number;
+  }) => ({
+    borrowCents: hero.borrowCents,
+    repaymentMonthlyCents: hero.repaymentMonthlyCents,
+    leftForActualLifeMonthlyCents: hero.leftForActualLifeMonthlyCents,
+  });
+
+  it("saves the closed list with the recomputed headline and exactly one audit", async () => {
+    const audits = auditCount();
+    const { status, body } = await savePlan({ name: "HB-9 first look", inputs: {} });
+    expect(status).toBe(201);
+    const view = body.plan;
+    expect(view.name).toBe("HB-9 first look");
+    // Nothing typed: the stored rate is null — a typed value would be the only rate stored.
+    expect(view.annualRatePercent).toBeNull();
+    expect(view.inputs).toEqual({});
+    expect(view.scenarios).toEqual([]);
+    // The headline is the LIVE hero the save request itself computed: the hand-pinned default.
+    expect(view.headline).toEqual({
+      borrowCents: 30_841_966,
+      repaymentMonthlyCents: 194_943,
+      leftForActualLifeMonthlyCents: 1_332_557,
+    });
+    // Exactly one `home_plan create` audit rode the insert.
+    expect(auditCount()).toBe(audits + 1);
+    expect(
+      db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM audit_log WHERE entity = 'home_plan' AND action = 'create'",
+        )
+        .get(),
+    ).toEqual({ n: 1 });
+
+    // The row: shared (no person scope), created by Alex, insert-only fields equal.
+    const row = planRowByName("HB-9 first look")!;
+    expect(row.created_by).toBe("01J00000000000000000000000A");
+    expect(row.inputs_json).toBe("{}");
+    expect(row.scenarios_json).toBe("[]");
+    expect(JSON.parse(row.headline_json)).toEqual(view.headline);
+    expect(row.updated_at).toBe(row.created_at);
+    expect(row.deleted_at).toBeNull();
+
+    // The list answers the view, newest-first, with the same bytes for both partners (AD-28).
+    const asB = await listPlans("user-b");
+    expect(asB.status).toBe(200);
+    expect(JSON.stringify(asB.body)).toBe(JSON.stringify((await listPlans("user-a")).body));
+    expect(asB.body.plans[0].name).toBe("HB-9 first look");
+    expect(auditCount()).toBe(audits + 1); // the list reads, never audits
+  });
+
+  it("reopens: today's recompute through the stored view equals the saved headline", async () => {
+    const before = auditCount();
+    const { body } = await listPlans("user-b");
+    const view = body.plans.find((p: { name: string }) => p.name === "HB-9 first look");
+    // Replaying the stored inputs through the compute route answers the stored triple —
+    // reopen needs no endpoint of its own, and B's recalculation is byte-faithful.
+    const recomputed = await ask(view.inputs, "user-b");
+    expect(recomputed.status).toBe(200);
+    expect(triple(recomputed.body.hero)).toEqual(view.headline);
+    expect(auditCount()).toBe(before); // the compute stays compute-only
+  });
+
+  it("stores the top-level choices with the row, faithful before the flip, dropped after", async () => {
+    const hawthorne = propertyIdByName("Hawthorne Street");
+    const saveBody = {
+      name: "HB-9 top-level equity",
+      inputs: { annualRatePercent: "6.5", termYears: 30 },
+      scenarios: [{ name: "Plain", annualRatePercent: "6.5", termYears: 30 }],
+      properties: [{ id: hawthorne, choice: "equity" }],
+    };
+    const audits = auditCount();
+    const { status, body } = await savePlan(saveBody);
+    expect(status).toBe(201);
+    const view = body.plan;
+    // Loopback #1: the body's top-level `properties` sibling rides the stored inputs JSON.
+    expect(view.inputs.properties).toEqual([{ id: hawthorne, choice: "equity" }]);
+    expect(auditCount()).toBe(audits + 1);
+
+    // Faithful pre-flip: the saved view replays to exactly the saved headline — the equity
+    // pick is in it, so this borrow is below the 30 841 966 the choiceless body answers.
+    const pre = await ask({
+      annualRatePercent: view.inputs.annualRatePercent,
+      termYears: view.inputs.termYears,
+      scenarios: view.scenarios,
+      properties: view.inputs.properties,
+    });
+    expect(pre.status).toBe(200);
+    expect(triple(pre.body.hero)).toEqual(view.headline);
+    expect(view.headline.borrowCents).toBeLessThan(30_841_966);
+
+    // Flip the property's value account private behind the API's back.
+    db.prepare(
+      "UPDATE account SET is_private = 1 WHERE id = (SELECT value_account_id FROM property WHERE name = 'Hawthorne Street')",
+    ).run();
+
+    // The stored row is byte-identical — a flip never rewrites history.
+    const listA = await listPlans("user-a");
+    const listB = await listPlans("user-b");
+    expect(JSON.stringify(listA.body)).toBe(JSON.stringify(listB.body));
+    const stored = listA.body.plans.find(
+      (p: { name: string }) => p.name === "HB-9 top-level equity",
+    );
+    expect(JSON.stringify(stored)).toBe(JSON.stringify(view));
+
+    // Today's recompute of that same body now EXCLUDES the choice: it answers the figures a
+    // choiceless request gives, while the saved headline above it stands — the page's drop
+    // message and comparison come from exactly this diff.
+    const post = await ask({
+      annualRatePercent: stored.inputs.annualRatePercent,
+      termYears: stored.inputs.termYears,
+      scenarios: stored.scenarios,
+      properties: stored.inputs.properties,
+    });
+    const bare = await ask({
+      annualRatePercent: "6.5",
+      termYears: 30,
+      scenarios: stored.scenarios,
+      // Same view-shape as the replay: an empty choices array asks the `properties` view too.
+      properties: [],
+    });
+    expect(JSON.stringify(post.body)).toBe(JSON.stringify(bare.body));
+    expect(triple(post.body.hero)).not.toEqual(stored.headline);
+    const sharedNames = post.body.properties
+      .filter((p: { muted?: boolean }) => !p.muted)
+      .map((p: { name: string }) => p.name);
+    expect(sharedNames).not.toContain("Hawthorne Street");
+
+    // The recalculation is the same for both partners on everything that names figures.
+    const postB = await ask(
+      {
+        annualRatePercent: stored.inputs.annualRatePercent,
+        termYears: stored.inputs.termYears,
+        scenarios: stored.scenarios,
+        properties: stored.inputs.properties,
+      },
+      "user-b",
+    );
+    expect(triple(postB.body.hero)).toEqual(triple(post.body.hero));
+
+    // Save a change: a second row; the first stays byte-identical underneath.
+    const rowsBefore = (db.prepare("SELECT COUNT(*) AS n FROM home_plan").get() as { n: number }).n;
+    const savedAgain = await savePlan({
+      name: "HB-9 top-level equity v2",
+      inputs: { annualRatePercent: "6.75", termYears: 30 },
+      scenarios: [{ name: "Plain", annualRatePercent: "6.75", termYears: 30 }],
+      properties: [{ id: hawthorne, choice: "equity" }],
+    });
+    expect(savedAgain.status).toBe(201);
+    expect((db.prepare("SELECT COUNT(*) AS n FROM home_plan").get() as { n: number }).n).toBe(
+      rowsBefore + 1,
+    );
+    expect(JSON.stringify(planRowByName("HB-9 top-level equity"))).not.toBeNull();
+    const older = JSON.stringify(
+      (await listPlans()).body.plans.find(
+        (p: { name: string }) => p.name === "HB-9 top-level equity",
+      ),
+    );
+    expect(older).toBe(JSON.stringify(view));
+    expect(auditCount()).toBe(audits + 2); // the v2 insert; nothing else wrote
+  });
+
+  it("refuses bad saves and the headless planner with 400, storing nothing", async () => {
+    const audits = auditCount();
+    const rows = (db.prepare("SELECT COUNT(*) AS n FROM home_plan").get() as { n: number }).n;
+    for (const bad of [
+      { name: "", inputs: {} },
+      { name: "x".repeat(81), inputs: {} },
+      { inputs: {} },
+      { name: "HB-9 bad", inputs: { calculatorAmountCents: 500_000 } },
+      { name: "HB-9 bad", inputs: { scenarios: [] } },
+      { name: "HB-9 bad", inputs: {}, properties: "no" },
+      {
+        name: "HB-9 bad",
+        inputs: {},
+        scenarios: [1, 2, 3, 4].map((n) => ({
+          name: `S${n}`,
+          annualRatePercent: "6.5",
+          termYears: 30,
+        })),
+      },
+      // Spending past the pay cheque: no hero, nothing to store.
+      {
+        name: "HB-9 overextended",
+        inputs: { takeHomeFortnightlyCents: 705_000, usualSpendingMonthlyCents: 9_900_000 },
+      },
+    ]) {
+      const { status } = await savePlan(bad);
+      expect(status, JSON.stringify(bad)).toBe(400);
+    }
+    expect((db.prepare("SELECT COUNT(*) AS n FROM home_plan").get() as { n: number }).n).toBe(rows);
+    expect(auditCount()).toBe(audits);
+  });
+
+  it("is refused by read-only demo mode with 409, like every persisted POST", async () => {
+    const demoApp = createApp({ ...deps, authn: { kind: "demo" } });
+    const res = await demoApp.request("http://localhost:3000/api/planning/home-plans", {
+      method: "POST",
+      headers: { origin: "http://localhost:3000", "content-type": "application/json" },
+      body: JSON.stringify({ name: "HB-9 demo", inputs: {} }),
+    });
+    expect(res.status).toBe(409);
   });
 });

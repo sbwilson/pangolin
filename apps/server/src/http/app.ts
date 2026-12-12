@@ -130,6 +130,7 @@ import {
   listCategoryGroups,
   listDrawdowns,
   listGoals,
+  listHomePlans,
   listInstitutions,
   listPayAnchors,
   listPayeeAliases,
@@ -174,6 +175,7 @@ import {
   type SetSplitFieldInput,
   type SpendingInput,
   type SystemHealthPort,
+  saveHomePlan,
   searchTransactions,
   setPrivacy,
   setSplitField,
@@ -678,6 +680,19 @@ export function createApi(deps: ApiDeps) {
       // row, nothing persisted — the body carries optional typed overrides, the assumption-chip
       // overrides and the scenario cards, and both partners get byte-identical plans.
       return c.json(homeBuying(ctx(c), await objectBody(c)), 200);
+    })
+    .post("/api/planning/home-plans", async (c) => {
+      // Story HB-9 entry 7: save a plan — the typed inputs, the scenario cards and the headline
+      // the server recomputes from the same body right now. Insert-only (a change is a new row),
+      // one `home_plan create` audit, 409 in read-only demo mode via `writable()`.
+      writable();
+      const plan = saveHomePlan(ctx(c), await objectBody(c));
+      return c.json({ plan }, 201);
+    })
+    .get("/api/planning/home-plans", (c) => {
+      // Shared rows (AD-28): both partners list the same saved plans, newest first. No
+      // GET-by-id — each row already carries everything a reopen replays.
+      return c.json({ plans: listHomePlans(ctx(c)) }, 200);
     })
     .get("/api/identity/preferences", (c) => {
       return c.json(getPreferences(ctx(c), {}), 200);

@@ -57,6 +57,7 @@ import {
   createPlanningSettingRepo,
 } from "./repositories/goal.ts";
 import { createAttachmentRepo, createImportHandoffRepo } from "./repositories/handoff-repos.ts";
+import { createHomePlanRepo } from "./repositories/home-plan.ts";
 import { createImportBatchRepo, createImportRowRepo } from "./repositories/import-repos.ts";
 import { createLlmProviderRepo } from "./repositories/llm-provider.ts";
 import { createLoansRepo } from "./repositories/loans.ts";
@@ -302,6 +303,7 @@ function txRepos(orm: Orm, scope: Scope): TxRepos {
     goalAdjustments: createGoalAdjustmentRepo(orm, () => guard(scope)),
     planningSettings: createPlanningSettingRepo(orm, () => guard(scope)),
     fyConfig: createFyConfigRepo(orm, () => guard(scope)),
+    homePlans: createHomePlanRepo(orm, () => guard(scope)),
   };
 }
 
@@ -517,6 +519,9 @@ export function createUnitOfWork(db: Db): UnitOfWork {
             fyConfig: {
               get: repos.fyConfig.get,
               listForFy: repos.fyConfig.listForFy,
+            },
+            homePlans: {
+              list: repos.homePlans.list,
             },
           };
         },

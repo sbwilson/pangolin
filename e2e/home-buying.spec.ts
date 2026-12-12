@@ -7,8 +7,8 @@
 // POST /api/planning/home-buying and compared with what the page renders; only the income,
 // chip value and scenario rate the test itself types are pinned.
 import type { Page } from "@playwright/test";
-import { loadAccount, signInWithPassword } from "./helpers/account.ts";
-import { expect, test } from "./helpers/csp.ts";
+import { loadAccount, partnerSessionFile, signInWithPassword } from "./helpers/account.ts";
+import { expect, test, watchCsp } from "./helpers/csp.ts";
 
 const ORIGIN = new URL(process.env.E2E_BASE_URL ?? "http://localhost:3000").origin;
 
@@ -121,7 +121,7 @@ test("typing a fortnightly income recomputes the hero", async ({ page }) => {
   expect(await heroBorrow(page).textContent()).not.toBe(before);
 });
 
-test("both partners receive byte-identical plans", async ({ page, browser }) => {
+test("both partners receive byte-identical plans", async ({ page, browser, cspViolations }) => {
   await signInWithPassword(page, loadAccount());
   const asAlex = await page.request.post("/api/planning/home-buying", {
     data: {},
@@ -131,11 +131,14 @@ test("both partners receive byte-identical plans", async ({ page, browser }) => 
   const alexBody = await asAlex.text();
   expect(alexBody).toContain('"status":"ok"');
 
-  // Sam signs in through their own context; the raw response bodies must match byte for byte.
-  const samContext = await browser.newContext();
+  // Sam acts with the session saved at registration (the ledger.spec idiom): the auth spec's
+  // lockout test locks Sam's email for 15 minutes of wall clock, so signing in by password
+  // again within that window is refused (429) — see the note in auth.spec. The raw response
+  // bodies must still match byte for byte.
+  const samContext = await browser.newContext({ storageState: partnerSessionFile });
+  await watchCsp(samContext, cspViolations);
   try {
     const samPage = await samContext.newPage();
-    await signInWithPassword(samPage, loadAccount("partner"));
     const asSam = await samPage.request.post("/api/planning/home-buying", {
       data: {},
       headers: { Origin: ORIGIN },
@@ -307,4 +310,121 @@ test("owned properties: Use equity moves the hero and the place line", async ({ 
   await expect(page.getByTestId(`property-result-${hawthorne.id}`)).toContainText(
     WHOLE.format((shared as { equityCents?: number }).equityCents! / 100),
   );
+});
+
+// ———— Saved plans (story HB-9 entry 7) ————
+// Save puts the live plan on the shared list with the headline the API computed at save time;
+// reopen replays it and shows the saved triple beside today's recalculation. Plans cannot be
+// deleted by design, so every assertion is count-relative and names are unique per run. The
+// baseline count is taken only once the page's first list response has landed, so a slow
+// first fetch cannot read as a missing row.
+
+interface PlanRow {
+  id: string;
+  name: string;
+  createdAt: string;
+  annualRatePercent: string | null;
+  inputs: Record<string, unknown>;
+  scenarios: { name: string; annualRatePercent: string; termYears: number }[];
+  headline: {
+    borrowCents: number;
+    repaymentMonthlyCents: number;
+    leftForActualLifeMonthlyCents: number;
+  };
+}
+
+async function savedPlans(page: Page): Promise<PlanRow[]> {
+  const res = await page.request.get("/api/planning/home-plans", {
+    headers: { Origin: ORIGIN },
+  });
+  expect(res.ok()).toBeTruthy();
+  return ((await res.json()) as { plans: PlanRow[] }).plans;
+}
+
+/**
+ * Name it, click "Save plan", and wait for the POST's own response — the listener rides from
+ * before the click so it cannot miss it — which puts every later list read after the commit.
+ */
+async function savePlanThroughUi(page: Page, name: string): Promise<void> {
+  const saved = page.waitForResponse(
+    (r) => r.url().includes("/api/planning/home-plans") && r.request().method() === "POST",
+  );
+  await page.getByTestId("plan-name-input").fill(name);
+  await page.getByTestId("save-plan").click();
+  await saved;
+}
+
+test("saving the live plan appends a row carrying the API's headline figures", async ({ page }) => {
+  await signInWithPassword(page, loadAccount());
+  await page.goto("/planning/home-buying");
+  await expect(heroBorrow(page)).toBeVisible();
+  // The card's list fetch resolves into one of two renderings, so this UI read cannot race
+  // the response event (finding 3): either the empty copy or a row means the fetch completed.
+  await expect(
+    page.getByTestId("saved-plans-empty").or(page.locator("[data-testid^='saved-plan-']")).first(),
+  ).toBeVisible();
+  // The count itself comes from the API, which always reads the committed rows.
+  const before = (await savedPlans(page)).length;
+
+  // What the page saves is what the page asks: the seeded card drives the top level, so the
+  // saved headline must equal this exact ask. Nothing here pins cents.
+  const opening = await plan(page);
+  const live = await plan(page, {
+    annualRatePercent: opening.inputs.annualRatePercent,
+    termYears: opening.inputs.termYears,
+    scenarios: [
+      {
+        name: "Today\u2019s rate",
+        annualRatePercent: opening.inputs.annualRatePercent,
+        termYears: opening.inputs.termYears,
+      },
+    ],
+    properties: [],
+  });
+
+  const name = `E2E save ${Date.now().toString(36)}`;
+  await savePlanThroughUi(page, name);
+
+  const rows = await savedPlans(page);
+  expect(rows.length).toBe(before + 1);
+  const mine = rows.find((r) => r.name === name);
+  expect(mine).toBeDefined();
+  expect(rows[0]!.id).toBe(mine!.id); // newest first
+  expect(mine!.headline.borrowCents).toBe(live.hero!.borrowCents);
+  expect(mine!.annualRatePercent).toBe(opening.inputs.annualRatePercent);
+
+  const row = page.getByTestId(`saved-plan-${mine!.id}`);
+  await expect(row).toBeVisible();
+  await expect(row).toContainText(name);
+  await expect(row).toContainText(
+    `borrow ~${WHOLE.format(mine!.headline.borrowCents / 100)} at ${mine!.annualRatePercent}%`,
+  );
+});
+
+test("reopening a saved plan shows its headline beside today's recalculation", async ({ page }) => {
+  await signInWithPassword(page, loadAccount());
+  await page.goto("/planning/home-buying");
+  await expect(heroBorrow(page)).toBeVisible();
+
+  const name = `E2E reopen ${Date.now().toString(36)}`;
+  await savePlanThroughUi(page, name);
+  const rows = await savedPlans(page);
+  const mine = rows.find((r) => r.name === name);
+  expect(mine).toBeDefined();
+
+  // Reopen: the stored body rides the compute again — data unchanged, so today's hero equals
+  // the saved headline, cent for cent, and the side-by-side tiles quote both.
+  await page.getByTestId(`open-plan-${mine!.id}`).click();
+  const compare = page.getByTestId("compare-borrow");
+  await expect(compare).toContainText("Saved");
+  await expect(compare).toContainText(WHOLE.format(mine!.headline.borrowCents / 100));
+  await expect(compare).toContainText("Today");
+  await expect(heroBorrow(page)).toHaveText(WHOLE.format(mine!.headline.borrowCents / 100));
+  await expect(page.getByTestId("compare-repayment")).toBeVisible();
+  await expect(page.getByTestId("compare-left")).toBeVisible();
+  // Everything the plan stored is still shared — no drop message.
+  await expect(page.getByTestId("dropped-inputs-warning")).toHaveCount(0);
+
+  await page.getByTestId("close-comparison").click();
+  await expect(page.getByTestId("compare-borrow")).toHaveCount(0);
 });

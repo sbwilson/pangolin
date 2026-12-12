@@ -50,6 +50,8 @@ import type {
   GoalRow,
   GoalRuleRepo,
   GoalRuleRow,
+  HomePlanRepo,
+  HomePlanRow,
   HouseholdSettingsRow,
   ImportBatchRepo,
   ImportBatchRow,
@@ -207,6 +209,8 @@ export interface MemoryState {
   planningSettings: PlanningSettingRow[];
   /** `fy_config` rows (AD-10): household-wide per-FY values, no person scope. */
   fyConfig: FyConfigRow[];
+  /** Saved home-buying plans (story HB-9 entry 7): shared rows, insert-only. */
+  homePlans: HomePlanRow[];
 }
 
 export interface MemoryUnitOfWork extends UnitOfWork {
@@ -4169,6 +4173,24 @@ function fyConfigRepo(working: MemoryState, check: () => void): FyConfigRepo {
   };
 }
 
+/** `home_plan` (story HB-9 entry 7): shared by both (AD-28), insert-only, newest-first —
+ *  the same order the SQLite adapter's `orderBy(desc(createdAt), desc(id))` answers. */
+function homePlanRepo(working: MemoryState, check: () => void): HomePlanRepo {
+  return {
+    insert: (row) => {
+      check();
+      working.homePlans.push(row);
+    },
+    list: () => {
+      check();
+      return working.homePlans
+        .filter((r) => r.deletedAt === null)
+        .slice()
+        .sort((a, b) => byText(b.createdAt, a.createdAt) || byText(b.id, a.id));
+    },
+  };
+}
+
 function goalAllocationRepo(working: MemoryState, check: () => void): GoalAllocationRepo {
   return {
     insert: (row) => {
@@ -4507,6 +4529,7 @@ export function memoryUnitOfWork(
       goalAdjustments: [],
       planningSettings: [],
       fyConfig: [],
+      homePlans: [],
     },
     failAudit: false,
     transaction<T>(fn: (tx: TxRepos) => T): T {
@@ -4583,6 +4606,7 @@ export function memoryUnitOfWork(
         goalAdjustments: [...uow.state.goalAdjustments],
         planningSettings: [...uow.state.planningSettings],
         fyConfig: [...uow.state.fyConfig],
+        homePlans: [...uow.state.homePlans],
       };
       // The live state the repositories mutate; see the note on `snapshot`.
       const working = uow.state;
@@ -4647,6 +4671,7 @@ export function memoryUnitOfWork(
         goalDrawdowns: goalDrawdownRepo(working, check),
         goalAdjustments: goalAdjustmentRepo(working, check),
         planningSettings: planningSettingRepo(working, check),
+        homePlans: homePlanRepo(working, check),
         recoveryBundle: {
           get: () => {
             check();
@@ -4914,6 +4939,9 @@ export function memoryUnitOfWork(
         fyConfig: {
           get: (fy, key) => fyConfigRepo(uow.state, check).get(fy, key),
           listForFy: (fy) => fyConfigRepo(uow.state, check).listForFy(fy),
+        },
+        homePlans: {
+          list: () => homePlanRepo(uow.state, check).list(),
         },
       });
     },
