@@ -11,6 +11,9 @@
 //   kestrelScenario     A flips the seeded investment property's value and loan accounts private
 //                       and back and hands the loan account over; B's property reads, the card
 //                       tiers and the split's `propertyId` drop must follow (ticket 10).
+//   plannerScenario     A saves a household plan and holds both Kestrel legs private at once;
+//                       the planner compute asks, B's saved-plan and cash-flow reads and the
+//                       muted "Not in shared plans" wire shape must follow (ticket 9).
 //   leaveScenario       A leaves the household holding private data in one world and none in the
 //                       other; B then reads, and writes on what A handed over.
 import { createHash } from "node:crypto";
@@ -766,6 +769,156 @@ export async function kestrelScenario(
     ids: { valueAccount, loanAccount, property, rentTransaction, repaymentTransaction },
     steps,
   };
+}
+
+// ------------------------------------------------------------------------------------ planner
+
+/** The planner scenario flips exactly the Kestrel rows. */
+export type PlannerIds = KestrelIds;
+
+export interface PlannerRun {
+  readonly ids: PlannerIds;
+  readonly steps: Step[];
+}
+
+/**
+ * The compute ask (HB-10): the manifest's sample body (`route-manifest.ts`, the same assumption
+ * chips and scenario cards it registers) with its `properties` swapped for the Kestrel equity
+ * pick. The pick is a shared-scope read while the property is public, and names nothing while it
+ * is private — the two asks then differ only in the response's viewer-dependent `properties` view.
+ */
+const plannerAsk = (property: string) => ({
+  annualRatePercent: "6.09",
+  termYears: 30,
+  bufferPercentagePoints: "3",
+  livingExpensesMonthlyCents: 1_400_000,
+  rentIncludedPercent: "80",
+  cardRatePercentPerMonth: "3.8",
+  dtiMultiple: "6",
+  scenarios: [
+    { name: "A", annualRatePercent: "6.09", termYears: 30 },
+    { name: "B", annualRatePercent: "6.59", termYears: 30, rateVariabilityPercent: "1" },
+  ],
+  properties: [{ id: property, choice: "equity" }],
+});
+
+/**
+ * The planner routes over a property one partner hid (ticket 9, AD-28/HB-10): A saves a
+ * household plan — a shared row (AD-28), its name deliberately flavour-free so B's replayed
+ * `GET /api/planning/home-plans` stays byte-identical across the worlds — and B asks the
+ * borrowing hero naming the shared Kestrel Lane. Then A flips the value and loan accounts
+ * private *together*, the state `kestrelScenario` never holds: Kestrel leaves the shared scope
+ * (AD-22). B asks again naming the hidden id — silently ignored, no row, not 404 — and A's
+ * identical ask answers with the same figures plus the muted `{id, name, muted: true}` wire
+ * shape last in `properties`. The worlds differ only in the flavour note A writes and erases on
+ * a repayment while both legs are private (restored before the checkpoint, its audit scoped to
+ * A), and A flips both legs back before the last one.
+ */
+export async function plannerScenario(
+  world: World,
+  flavour: Flavour,
+  observe: Observe,
+): Promise<PlannerRun> {
+  const a = world.ctx("a");
+  const steps: Step[] = [];
+
+  const ids = kestrelRows(world, a);
+  const view = kestrelView(ids);
+  const privacy = (isPrivate: boolean) => ({ isPrivate });
+  const ask = plannerAsk(ids.property);
+
+  await observe("start", view);
+  world.startRequestIds();
+
+  // The save body types its own take-home (the manifest's sample shape): typed literals only,
+  // no ids — the minted plan row rides `startRequestIds()` and masks by order.
+  await step(world, steps, "a", "A saves the household plan", "POST", "/api/planning/home-plans", {
+    name: "Planner parity",
+    inputs: { takeHomeFortnightlyCents: 705_000, termYears: 30, annualRatePercent: "6.5" },
+  });
+  await observe("plan saved", view);
+
+  // Kestrel shared: B's equity pick folds the shared card's figures, identical in both worlds.
+  await step(
+    world,
+    steps,
+    "b",
+    "B asks naming the shared Kestrel",
+    "POST",
+    "/api/planning/home-buying",
+    ask,
+  );
+
+  // Both legs private at once: the property leaves the shared scope, its card, rate and limits
+  // leave every planner figure, and the transactions on both accounts go dark for B.
+  await step(
+    world,
+    steps,
+    "a",
+    "A makes the value account private",
+    "POST",
+    `/api/accounts/${ids.valueAccount}/privacy`,
+    privacy(true),
+  );
+  await step(
+    world,
+    steps,
+    "a",
+    "A makes the loan account private",
+    "POST",
+    `/api/accounts/${ids.loanAccount}/privacy`,
+    privacy(true),
+  );
+  updateTransaction(a, {
+    id: ids.repaymentTransaction,
+    description: `Kestrel ${flavour} private-era note`,
+  });
+  updateTransaction(a, { id: ids.repaymentTransaction, description: "Repayment received" });
+  await observe("loan and property private", view);
+
+  // The hidden id names nothing and feeds nothing for B; the owner's same ask moves no figure
+  // either — the muted wire shape is all the privacy adds, and it is the response's only
+  // viewer-dependent byte.
+  await step(
+    world,
+    steps,
+    "b",
+    "B asks naming the hidden Kestrel",
+    "POST",
+    "/api/planning/home-buying",
+    ask,
+  );
+  await step(
+    world,
+    steps,
+    "a",
+    "A asks naming its own private Kestrel",
+    "POST",
+    "/api/planning/home-buying",
+    ask,
+  );
+
+  await step(
+    world,
+    steps,
+    "a",
+    "A makes the value account public",
+    "POST",
+    `/api/accounts/${ids.valueAccount}/privacy`,
+    privacy(false),
+  );
+  await step(
+    world,
+    steps,
+    "a",
+    "A makes the loan account public",
+    "POST",
+    `/api/accounts/${ids.loanAccount}/privacy`,
+    privacy(false),
+  );
+  await observe("loan and property public again", view);
+
+  return { ids, steps };
 }
 
 // ------------------------------------------------------------------------------------ leave

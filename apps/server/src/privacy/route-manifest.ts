@@ -370,6 +370,9 @@ export const MANIFEST: readonly ManifestEntry[] = [
   // fields, and a card's `rateVariabilityPercent` moves no figure — all shared reads still.
   // Story HB-7 entry 6 adds `properties`: every figure stays shared-scope; only the response's
   // muted "Not in shared plans" rows vary with the viewer, and they carry no figures.
+  // Ticket 9: `plannerScenario` (`privacy-scenarios.ts`) now runs this sample body with a Kestrel
+  // equity pick as both partners through the value+loan privacy flips, and `privacy.test.ts`
+  // pins B's silence on the hidden id and the muted wire shape.
   {
     kind: "person",
     method: "POST",
@@ -396,12 +399,15 @@ export const MANIFEST: readonly ManifestEntry[] = [
     }),
   },
   // Story HB-9 entry 7: the saved plans are household-shared rows (AD-28 — no person scope, only
-  // a `created_by` note), so the GET replays as B in both worlds and answers `{plans: []}`: the
-  // suite never saves, and A's private data moves nothing the rows could carry.
+  // a `created_by` note), so the GET replays as B in both worlds: ticket 9's `plannerScenario`
+  // saves one and B lists it identically at every checkpoint after the save, and A's private data
+  // moves nothing the rows could carry.
   read("/api/planning/home-plans"),
   // Saving is a household insert with no id in the body — no slot to aim A's private ids at, so
   // the probes pass it by. The sample types its own take-home (a hero in any world); row parity
   // and the audit live in `home-buying-seed.test.ts`, and read-only demo mode answers 409.
+  // Ticket 9: `plannerScenario` runs this body shape as A, and the row it mints rides B's
+  // replayed GET above through the Kestrel privacy flips, byte-identical across the worlds.
   write("POST", "/api/planning/home-plans", {
     body: () => ({
       name: "Privacy probe",

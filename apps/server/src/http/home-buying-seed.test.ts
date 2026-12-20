@@ -1031,3 +1031,62 @@ describe("saved plans on the seeded world (story HB-9 entry 7)", () => {
     expect(res.status).toBe(409);
   });
 });
+
+// ———— Egress (HB-11): no planner route opens an outbound call ————
+// The stubbed-fetch idiom from `app.test.ts`: swap `globalThis.fetch` for a recording thrower,
+// walk every planner route, and require the recorder stayed empty. The FY2027 HEM PATCH writes
+// the seed's own value (this file's header arithmetic) back, so it moves no data.
+describe("planner routes make no outbound call (HB-11)", () => {
+  async function hit(
+    method: string,
+    path: string,
+    body?: unknown,
+    user = "user-a",
+  ): Promise<{ status: number; body: unknown }> {
+    const res = await app.request(`http://localhost:3000${path}`, {
+      method,
+      headers: {
+        cookie: `session=${user}`,
+        origin: "http://localhost:3000",
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  }
+
+  it("walks compute, saved plans, fy-config and cash-flow with fetch stubbed, and records zero calls", async () => {
+    const calls: string[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = ((...args: Parameters<typeof fetch>) => {
+      calls.push(String(args[0]));
+      throw new Error("HB-11: a planner route opened an outbound call");
+    }) as unknown as typeof fetch;
+    try {
+      const compute = await ask({});
+      expect(compute.status).toBe(200);
+      const saved = await hit("POST", "/api/planning/home-plans", {
+        name: "HB-11 egress",
+        inputs: {},
+      });
+      expect(saved.status).toBe(201);
+      const list = await hit("GET", "/api/planning/home-plans", undefined, "user-b");
+      expect(list.status).toBe(200);
+      expect(JSON.stringify(list.body)).toContain("HB-11 egress");
+      const hem = await hit("GET", "/api/system/fy-config?fy=2027&key=hem");
+      expect(hem.status).toBe(200);
+      expect(JSON.stringify(hem.body)).toContain("5800000");
+      const patched = await hit("PATCH", "/api/system/fy-config", {
+        fy: 2027,
+        key: "hem",
+        value: 5800000,
+      });
+      expect(patched.status).toBe(200);
+      const flow = await hit("GET", "/api/reports/cash-flow?from=2026-07-01&to=2026-09-30");
+      expect(flow.status).toBe(200);
+      expect(calls).toEqual([]);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});

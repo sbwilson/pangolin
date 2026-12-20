@@ -66,6 +66,8 @@ import {
   type LeaveRun,
   leaveScenario,
   type Observe,
+  type PlannerRun,
+  plannerScenario,
   type Step,
   type SwitchRun,
   switchScenario,
@@ -1937,6 +1939,112 @@ describe("Kestrel Lane: a property behind a private value or loan account", () =
       expect(b.cards).toContain("Kestrel Lane");
       expect(b.cards).not.toContain(A_NAMES.property);
     });
+  });
+});
+
+describe("planner routes with both Kestrel legs private at once", () => {
+  let pair: Pair<PlannerRun>;
+  beforeAll(async () => {
+    pair = await runPair(plannerScenario);
+  });
+
+  /** The masked `${status} ${text}` the step named `what` answered, as `outcomes` masks it. */
+  const answerOf = (run: PlannerRun, what: string) => {
+    const found = outcomes(run.steps).find((o) => o.name === what);
+    if (found === undefined) throw new Error(`planner scenario: no step ${what}`);
+    return `${found.status} ${found.text}`;
+  };
+
+  /** The answer's JSON with the viewer-dependent `properties` view cut away. */
+  const planOf = (answer: string) => {
+    const body = JSON.parse(answer.slice(answer.indexOf(" ") + 1)) as Record<string, unknown>;
+    delete body.properties;
+    return JSON.stringify(body);
+  };
+
+  it("gives B the same reads in both worlds at every checkpoint", () => {
+    expect([...pair.seen[0].keys()]).toEqual([
+      "start",
+      "plan saved",
+      "loan and property private",
+      "loan and property public again",
+    ]);
+    expect(checkpointProblems(pair.seen)).toEqual([]);
+  });
+
+  it("answers each step as the rules say, and the same in both worlds", () => {
+    const [left, right] = pair.runs;
+    expect(outcomes(right.steps)).toEqual(outcomes(left.steps));
+    expect(left.steps.map((s) => [s.name, s.status])).toEqual([
+      ["A saves the household plan", 201],
+      ["B asks naming the shared Kestrel", 200],
+      ["A makes the value account private", 200],
+      ["A makes the loan account private", 200],
+      ["B asks naming the hidden Kestrel", 200],
+      ["A asks naming its own private Kestrel", 200],
+      ["A makes the value account public", 200],
+      ["A makes the loan account public", 200],
+    ]);
+  });
+
+  it("ignores the hidden id for B and answers the owner with the muted wire shape", () => {
+    const { ids } = pair.runs[0];
+    // While the property is shared, B's ask carries its card: the equity pick rides the
+    // shared-scope figures (the parity of those bytes is the `outcomes` check above).
+    expect(answerOf(pair.runs[0], "B asks naming the shared Kestrel")).toContain("Kestrel Lane");
+    // Private now: naming the hidden id is silently ignored — 200, no row, no id, not 404.
+    const hidden = answerOf(pair.runs[0], "B asks naming the hidden Kestrel");
+    expect(hidden.startsWith("200 "), "B's ask answers 200").toBe(true);
+    expect(hidden).not.toContain("Kestrel Lane");
+    expect(hidden).not.toContain(ids.property);
+    // The owner's identical ask moves no figure either — the shared-scope plan is byte-for-byte
+    // B's — and `properties` ends with the "Not in shared plans" wire shape: id, name, flag.
+    const owner = answerOf(pair.runs[0], "A asks naming its own private Kestrel");
+    expect(planOf(owner)).toBe(planOf(hidden));
+    const view = JSON.parse(owner.slice(4)) as { properties: Record<string, unknown>[] };
+    const last = view.properties.at(-1);
+    expect(last).toEqual({ id: ids.property, name: "Kestrel Lane", muted: true });
+    expect(Object.keys(last ?? {})).toEqual(["id", "name", "muted"]);
+  });
+
+  it("keeps the household's saved plan visible to B through the flips, byte-identical", () => {
+    const planKey = "GET /api/planning/home-plans";
+    const [left, right] = pair.seen;
+    for (const label of [
+      "plan saved",
+      "loan and property private",
+      "loan and property public again",
+    ]) {
+      // AD-28: a saved plan is a household row — B lists A's save, the same bytes in both worlds.
+      expect(right.get(label)?.get(planKey), label).toBe(left.get(label)?.get(planKey));
+      expect(left.get(label)?.get(planKey), label).toContain("Planner parity");
+    }
+  });
+
+  it("restores every byte of the planner and cash-flow reads after the flips", () => {
+    pair.runs.forEach((_run, i) => {
+      const seen = pair.seen[i] as Seen;
+      const saved = seen.get("plan saved") as Map<string, string>;
+      const back = seen.get("loan and property public again") as Map<string, string>;
+      expect(back.get("GET /api/planning/home-plans")).toBe(
+        saved.get("GET /api/planning/home-plans"),
+      );
+      for (const query of CASH_FLOW_QUERIES) {
+        const key = `GET /api/reports/cash-flow?${query}`;
+        expect(back.get(key), key).toBe(saved.get(key));
+      }
+    });
+  });
+
+  it("keeps the private-era repayment note out of every byte B can read", () => {
+    for (const seen of pair.seen) {
+      for (const checkpoint of seen.values()) {
+        expect(JSON.stringify([...checkpoint.values()])).not.toContain("private-era note");
+      }
+    }
+    for (const run of pair.runs) {
+      expect(JSON.stringify(outcomes(run.steps))).not.toContain("private-era note");
+    }
   });
 });
 
