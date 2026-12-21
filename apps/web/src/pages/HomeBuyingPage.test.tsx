@@ -1306,11 +1306,16 @@ describe("Saved plans", () => {
     // Selection restores by stored name — the "Higher" card drives the hero.
     expect(screen.getByTestId("scenario-select-1").getAttribute("aria-pressed")).toBe("true");
     // The saved headline sits beside today's recalculation (rate 7 → mock hero $700,000).
-    const compare = screen.getByTestId("compare-borrow").textContent ?? "";
+    // The ask having gone out is not the figure having landed: under load the tiles can still
+    // show the default-rate response, so wait for the recomputed figure before reading it.
+    const compare = await vi.waitFor(() => {
+      const text = screen.getByTestId("compare-borrow").textContent ?? "";
+      expect(text).toContain("$700,000");
+      return text;
+    });
     expect(compare).toContain("Saved");
     expect(compare).toContain("$1,540,000");
     expect(compare).toContain("Today");
-    expect(compare).toContain("$700,000");
     expect(screen.getByTestId("compare-repayment")).toBeTruthy();
     expect(screen.getByTestId("compare-left")).toBeTruthy();
     // Close comparison drops the tiles but keeps the page state.
