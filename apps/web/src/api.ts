@@ -2281,7 +2281,7 @@ export interface HomeBuyingInputsView {
 }
 
 /** The hero figures; every cent the server's walk agreed with. */
-export interface HomeBuyingHero {
+interface HomeBuyingHero {
   readonly borrowCents: number;
   readonly repaymentMonthlyCents: number;
   readonly repaymentFortnightlyCents: number;
@@ -2291,7 +2291,7 @@ export interface HomeBuyingHero {
 }
 
 /** Which figure the assessed living cost ended up being — the living chip's wording (15.3). */
-export type HomeBuyingLivingCostSource = "yours" | "hem" | "override";
+type HomeBuyingLivingCostSource = "yours" | "hem" | "override";
 
 /**
  * The lender view (story 15.3): every effective assumption-chip value — defaults included —
@@ -2328,7 +2328,7 @@ export interface HomeBuyingLenderView {
 }
 
 /** The repayment calculator's answer for one amount at one rate. */
-export interface HomeBuyingCalculator {
+interface HomeBuyingCalculator {
   readonly amountCents: number;
   readonly annualRatePercent: string;
   readonly repaymentMonthlyCents: number;
@@ -2354,7 +2354,7 @@ export interface ScenarioRow {
  * one row rate. `leftMonthlyCents` is monthly and BEFORE usual spending; the hatched stress
  * row (`isStress`) prices the plan rate plus the buffer chip.
  */
-export interface StressRow {
+interface StressRow {
   readonly annualRatePercent: string;
   readonly leftMonthlyCents: number;
   readonly isStress: boolean;
@@ -2488,7 +2488,7 @@ export async function fetchHomeBuying(overrides: HomeBuyingOverrides): Promise<H
  * The headline stored with a saved plan (HB-9 "store the headline"): the three hero figures
  * the server computed at save time. The only derived figures the row carries.
  */
-export interface HomePlanHeadline {
+interface HomePlanHeadline {
   readonly borrowCents: number;
   readonly repaymentMonthlyCents: number;
   readonly leftForActualLifeMonthlyCents: number;

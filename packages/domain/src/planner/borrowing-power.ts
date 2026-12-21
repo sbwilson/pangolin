@@ -2,8 +2,9 @@
 // amount whose repayment is the household's monthly headroom and which `mortgageSchedule` still
 // repays within the term. `mortgageSchedule` is the payoff oracle — the answer is whatever the
 // same walk the loan detail shows agrees with, so the planner can never disagree with it. No
-// serviceability rules, no HEM, no stress tests (later entries). Money is integer cents, rates
-// are decimal strings (AD-13), and every division rounds once, half-even.
+// Serviceability rules, the HEM and the stress tests live beside this walk (stories 15.3 and
+// HB-6), never inside it. Money is integer cents, rates are decimal strings (AD-13), and every
+// division rounds once, half-even.
 import { Decimal } from "@pangolin/shared";
 import type { PlainDate } from "@pangolin/shared/temporal";
 import { mortgageSchedule } from "../amortise/mortgage-schedule.ts";

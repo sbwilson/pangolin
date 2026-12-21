@@ -1,4 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@pangolin/shared";
+import { RATE_RE } from "../lib/rate-pills.ts";
 
 /** `?token=` of a one-time link: a non-empty string, else absent (a bad value falls back). */
 export function validateTokenSearch(search: Record<string, unknown>): { token?: string } {
@@ -197,12 +198,10 @@ export interface HomeBuyingSearch {
   readonly rate?: string;
 }
 
-/** The plain decimal-percent shape the compute's `ratePercentInput` accepts — HomeBuyingPage's
- *  RATE_RE verbatim — so no quick-rate pill the handoff must carry (e.g. "6.575") is dropped. */
-const PILL_RATE = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
-
-/** Reads `/planning/home-buying`'s `?rate=`: a well-formed pill rate, else nothing. Any other name is dropped. */
+/** Reads `/planning/home-buying`'s `?rate=`: a well-formed pill rate (the shared
+ *  `RATE_RE`, the shape the compute's `ratePercentInput` accepts — so no quick-rate pill the
+ *  handoff must carry, e.g. "6.575", is dropped), else nothing. Any other name is dropped. */
 export function validateHomeBuyingSearch(search: object): HomeBuyingSearch {
   const { rate } = search as Record<string, unknown>;
-  return typeof rate === "string" && PILL_RATE.test(rate) ? { rate } : {};
+  return typeof rate === "string" && RATE_RE.test(rate) ? { rate } : {};
 }

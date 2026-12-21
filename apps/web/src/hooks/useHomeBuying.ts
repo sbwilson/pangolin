@@ -6,16 +6,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { fetchHomeBuying, type HomeBuyingOverrides, type HomeBuyingPlan } from "../api.ts";
-
-/** Holds `value` back by `delayMs` of quiet: each change restarts the timer. */
-function useDebounced(value: string, delayMs: number): string {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), delayMs);
-    return () => clearTimeout(timer);
-  }, [value, delayMs]);
-  return debounced;
-}
+import { useDebounced } from "./useDebounced.ts";
 
 export interface HomeBuyingState {
   /** The plan once one has come back; null before the first lands. */

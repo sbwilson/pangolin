@@ -365,9 +365,10 @@ export const MANIFEST: readonly ManifestEntry[] = [
   // Stories 15.1 + 15.3: the lender-style borrowing hero, compute-only (HB-11) and shared-scope
   // only (AD-28) — every read is the both-partners intersection, so A and B get byte-identical
   // plans. Nothing is stored; the body carries optional typed overrides of already-derived
-  // inputs, the five assumption-chip overrides (each at its default here), the scenario
-  // rows (story HB-8 entry 4): the selected scenario's rate and term duplicate the top-level
-  // fields, and a card's `rateVariabilityPercent` moves no figure — all shared reads still.
+  // inputs, the five assumption-chip overrides (four at their defaults; the
+  // `livingExpensesMonthlyCents` one overrides), the scenario rows (story HB-8 entry 4): the
+  // selected scenario's rate and term duplicate the top-level fields, and a card's
+  // `rateVariabilityPercent` moves no figure — all shared reads still.
   // Story HB-7 entry 6 adds `properties`: every figure stays shared-scope; only the response's
   // muted "Not in shared plans" rows vary with the viewer, and they carry no figures.
   // Ticket 9: `plannerScenario` (`privacy-scenarios.ts`) now runs this sample body with a Kestrel

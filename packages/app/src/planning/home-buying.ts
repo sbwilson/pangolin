@@ -91,42 +91,53 @@ export const homeBuyingScenarioInput = z
     annualRatePercent: boundedPercent("0", "100"),
     /** Loan term in whole years — the same bounds as the top-level field. */
     termYears: z.int().min(1).max(50),
-    /** Rate variability in percentage points, 0–10 — carried and echoed, inert this entry. */
+    /** Rate variability in percentage points, 0–10 — carried and echoed, inert. */
     rateVariabilityPercent: boundedPercent("0", "10").optional(),
     /** This scenario's own property choices (story HB-7 entry 6). */
     properties: propertyChoicesInput.optional(),
   })
   .strict();
 
+/**
+ * The typed-inputs zod shape, declared once (shared with the saved plan's `inputs`,
+ * `savedInputsInput` in home-plans.ts) so the compute body and the save never drift —
+ * bounds and strictness included. `homeBuyingInput` adds the compute-only
+ * `calculatorAmountCents`, `scenarios` and `properties`; the save adds its stored
+ * `selectedScenarioName`.
+ */
+export const homeBuyingTypedInputsShape = {
+  /** Typed take-home in cents a fortnight — the cadence the field shows. */
+  takeHomeFortnightlyCents: z.int().nonnegative().optional(),
+  /** Typed usual spending in cents a month. */
+  usualSpendingMonthlyCents: z.int().nonnegative().optional(),
+  /** Typed deposit in cents; beats the shared deposit goal and the shared savings pool. */
+  depositCents: z.int().nonnegative().optional(),
+  /** Typed home costs in cents a month (rates and insurance). */
+  homeCostsMonthlyCents: z.int().nonnegative().optional(),
+  /** Loan term in whole years; omitted means 30, principal & interest. */
+  termYears: z.int().min(1).max(50).optional(),
+  /** Annual rate as a decimal-string percent (never a float, AD-13). */
+  annualRatePercent: ratePercentInput.optional(),
+  // The lender-style assumption chips (story 15.3): all optional, absent = the domain's
+  // default (buffer "3", rent "80", card rate "3.8", DTI "6", living = the computed
+  // higher-of). Bounds are the plan's; anything else answers 400 before a cent is computed.
+  /** Assessment buffer in percentage points, 0–10. */
+  bufferPercentagePoints: boundedPercent("0", "10").optional(),
+  /** A $/month override of the assessed living cost: 0–10,000,000 cents. */
+  livingExpensesMonthlyCents: z.int().min(0).max(10_000_000).optional(),
+  /** Share of shared rental income a lender counts, 0–100 % (the equity picks feed the rent). */
+  rentIncludedPercent: boundedPercent("0", "100").optional(),
+  /** Monthly percent charged on the shared card limits, 0–10. */
+  cardRatePercentPerMonth: boundedPercent("0", "10").optional(),
+  /** Debt-to-income ceiling, 1–15 ×. */
+  dtiMultiple: boundedPercent("1", "15").optional(),
+};
+
 export const homeBuyingInput = z
   .object({
-    /** Typed take-home in cents a fortnight — the cadence the field shows. */
-    takeHomeFortnightlyCents: z.int().nonnegative().optional(),
-    /** Typed usual spending in cents a month. */
-    usualSpendingMonthlyCents: z.int().nonnegative().optional(),
-    /** Typed deposit in cents; beats the shared deposit goal and the shared savings pool. */
-    depositCents: z.int().nonnegative().optional(),
-    /** Typed home costs in cents a month (rates and insurance). */
-    homeCostsMonthlyCents: z.int().nonnegative().optional(),
-    /** Loan term in whole years; omitted means 30, principal & interest. */
-    termYears: z.int().min(1).max(50).optional(),
-    /** Annual rate as a decimal-string percent (never a float, AD-13). */
-    annualRatePercent: ratePercentInput.optional(),
+    ...homeBuyingTypedInputsShape,
     /** The repayment calculator's loan amount in cents; omitted means the hero's borrow. */
     calculatorAmountCents: z.int().nonnegative().optional(),
-    // The lender-style assumption chips (story 15.3): all optional, absent = the domain's
-    // default (buffer "3", rent "80", card rate "3.8", DTI "6", living = the computed
-    // higher-of). Bounds are the plan's; anything else answers 400 before a cent is computed.
-    /** Assessment buffer in percentage points, 0–10. */
-    bufferPercentagePoints: boundedPercent("0", "10").optional(),
-    /** A $/month override of the assessed living cost: 0–10,000,000 cents. */
-    livingExpensesMonthlyCents: z.int().min(0).max(10_000_000).optional(),
-    /** Share of shared rental income a lender counts, 0–100 % (no shared rent exists yet). */
-    rentIncludedPercent: boundedPercent("0", "100").optional(),
-    /** Monthly percent charged on the shared card limits, 0–10. */
-    cardRatePercentPerMonth: boundedPercent("0", "10").optional(),
-    /** Debt-to-income ceiling, 1–15 ×. */
-    dtiMultiple: boundedPercent("1", "15").optional(),
     // The named scenarios (story HB-8 entry 4): additive — they drive only the response rows;
     // the hero still rides the selected scenario's top-level `annualRatePercent`/`termYears`.
     scenarios: z.array(homeBuyingScenarioInput).min(1).max(3).optional(),
@@ -202,7 +213,7 @@ export interface HomeBuyingCalculator {
 /**
  * One scenario row (story HB-8 entry 4): the hero's own maths re-run at that scenario's rate
  * and term — the lender-style borrow there, the repayment it costs, and what is left for
- * actual life. `rateVariabilityPercent` is carried and echoed; it moves no figure this entry.
+ * actual life. `rateVariabilityPercent` is carried and echoed; it moves no figure.
  */
 export interface ScenarioRow {
   readonly name: string;
@@ -325,40 +336,46 @@ export interface HomeBuyingPlan {
   readonly properties?: readonly HomeBuyingPropertyView[];
 }
 
-/** The monthly figure from shared pay anchors: each net annualised (fortnightly ×26, monthly
- * ×12 — the forecast's idiom) over 12, rounded once, half-even. */
+/** The annualisation both anchor walks share (the forecast's idiom): each amount annualised
+ *  — fortnightly ×26, monthly ×12 — summed exactly in Decimal; a null amount rides nothing. */
+function annualisedCents<A extends { readonly cadence: "fortnightly" | "monthly" }>(
+  anchors: readonly A[],
+  amountOf: (anchor: A) => number | null,
+): Decimal {
+  let annualIncomeCents = new Decimal(0);
+  for (const anchor of anchors) {
+    const amount = amountOf(anchor);
+    if (amount === null) continue;
+    annualIncomeCents = annualIncomeCents.plus(
+      new Decimal(amount).times(anchor.cadence === "fortnightly" ? 26 : 12),
+    );
+  }
+  return annualIncomeCents;
+}
+
+/** The monthly figure from shared pay anchors: each net annualised over 12, rounded once,
+ *  half-even. */
 function monthlyTakeHomeCents(
   anchors: readonly {
     readonly cadence: "fortnightly" | "monthly";
     readonly expectedNetCents: number | null;
   }[],
 ): number {
-  let annualIncomeCents = new Decimal(0);
-  for (const anchor of anchors) {
-    if (anchor.expectedNetCents === null) continue;
-    annualIncomeCents = annualIncomeCents.plus(
-      new Decimal(anchor.expectedNetCents).times(anchor.cadence === "fortnightly" ? 26 : 12),
-    );
-  }
-  return annualIncomeCents.dividedBy(12).toDecimalPlaces(0, Decimal.ROUND_HALF_EVEN).toNumber();
+  return annualisedCents(anchors, (anchor) => anchor.expectedNetCents)
+    .dividedBy(12)
+    .toDecimalPlaces(0, Decimal.ROUND_HALF_EVEN)
+    .toNumber();
 }
 
-/** The DTI base (story 15.3): each usable anchor's *gross* annualised — fortnightly ×26,
- * monthly ×12, the idiom above — summed in whole cents, no division to round. */
+/** The DTI base (story 15.3): each usable anchor's *gross* annualised, summed in whole
+ *  cents, no division to round. */
 function annualGrossIncomeCents(
   anchors: readonly {
     readonly cadence: "fortnightly" | "monthly";
     readonly expectedGrossCents: number | null;
   }[],
 ): number {
-  let annualIncomeCents = new Decimal(0);
-  for (const anchor of anchors) {
-    if (anchor.expectedGrossCents === null) continue;
-    annualIncomeCents = annualIncomeCents.plus(
-      new Decimal(anchor.expectedGrossCents).times(anchor.cadence === "fortnightly" ? 26 : 12),
-    );
-  }
-  return annualIncomeCents.toNumber();
+  return annualisedCents(anchors, (anchor) => anchor.expectedGrossCents).toNumber();
 }
 
 /**
@@ -501,6 +518,10 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
     const anchors = repos.payAnchors.listShared().filter((a) => openIds.has(a.accountId));
     const householdAnchor = repos.payAnchors.findHouseholdAnchor();
     // The deposit default: the shared goal whose name says deposit, else the shared pool.
+    // The accepted matching rule (15.1 finding 10, recorded in the deferred-work ledger):
+    // the FIRST `listShared` row matching /deposit/i wins — that list orders
+    // (priority, createdAt) (`db/repositories/goal.ts` listShared) and includes completed goals; a
+    // goal-picker stays a product decision.
     const depositGoal = repos.goals.listShared().find((g) => /deposit/i.test(g.name)) ?? null;
     const goalCurrentCents = depositGoal
       ? repos.goalAllocations.sumForGoal(viewer, depositGoal.id) -
@@ -701,6 +722,15 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
   const homeCostsMonthlyCents = parsed.homeCostsMonthlyCents ?? 0;
   const termYears = parsed.termYears ?? DEFAULT_TERM_YEARS;
   const termMonths = termYears * 12;
+  // The assumption chips ride every lender walk alike (story 15.3): absent means the domain's
+  // default, and the hero and every scenario row apply the same five values.
+  const chipOverrides = {
+    bufferPercentagePoints: parsed.bufferPercentagePoints,
+    livingExpensesMonthlyCents: parsed.livingExpensesMonthlyCents,
+    rentIncludedPercent: parsed.rentIncludedPercent,
+    cardRatePercentPerMonth: parsed.cardRatePercentPerMonth,
+    dtiMultiple: parsed.dtiMultiple,
+  };
   const annualRatePercent =
     parsed.annualRatePercent ?? reads.sharedRate ?? FALLBACK_ANNUAL_RATE_PERCENT;
   const rateTag: HomeBuyingSource =
@@ -759,11 +789,7 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
         annualRatePercent,
         termMonths,
         startDate: today,
-        bufferPercentagePoints: parsed.bufferPercentagePoints,
-        livingExpensesMonthlyCents: parsed.livingExpensesMonthlyCents,
-        rentIncludedPercent: parsed.rentIncludedPercent,
-        cardRatePercentPerMonth: parsed.cardRatePercentPerMonth,
-        dtiMultiple: parsed.dtiMultiple,
+        ...chipOverrides,
       }),
       sharedCardLimitsCents: reads.sharedCardLimitsCents,
       simpleBorrowCents,
@@ -835,11 +861,7 @@ export function homeBuying(ctx: UseCaseContext, input: HomeBuyingInput = {}): Ho
               annualRatePercent: scenario.annualRatePercent,
               termMonths: scenarioTermMonths,
               startDate: today,
-              bufferPercentagePoints: parsed.bufferPercentagePoints,
-              livingExpensesMonthlyCents: parsed.livingExpensesMonthlyCents,
-              rentIncludedPercent: parsed.rentIncludedPercent,
-              cardRatePercentPerMonth: parsed.cardRatePercentPerMonth,
-              dtiMultiple: parsed.dtiMultiple,
+              ...chipOverrides,
             }).borrowCents;
       const scenarioRepaymentMonthlyCents = repaymentFor({
         amountCents: scenarioBorrowCents,

@@ -50,7 +50,8 @@ export interface ServiceabilityInput {
   readonly hemAnnualCents: number | null;
   /** Σ `creditLimitCents` over the shared-visible accounts. */
   readonly sharedCardLimitsCents: number;
-  /** Shared rental income, monthly cents — 0 until entry 6 wires shared rent. */
+  /** Shared rental income, monthly cents — the picked properties' share-scaled rent
+   *  (story HB-7 entry 6); 0 when no equity choice names a rented property. */
   readonly sharedRentMonthlyCents: number;
   /**
    * Extra monthly commitments a lender counts beside the cards — the owned property's own loan
@@ -102,7 +103,7 @@ export interface ServiceabilityResult {
 /**
  * The pure lender rule. Assessed living is the higher of usual spending and the HEM monthly,
  * unless overridden; the monthly commitment is the card rate percent of the shared card limits;
- * the excluded slice of shared rent rides at (100 − rentPct) percent (0 this entry); the
+ * the excluded slice of shared rent rides at (100 − rentPct) percent; the
  * headroom borrows through the `borrowingPower` walk at the assessment rate; and the DTI cap
  * trims the answer to `multiple × annual gross` when there is gross income to compare against.
  */
@@ -162,8 +163,8 @@ export function serviceability(input: ServiceabilityInput): ServiceabilityResult
     .toDecimalPlaces(0, Decimal.ROUND_HALF_EVEN)
     .toNumber();
 
-  // The slice of shared rent the lenders do not count. Shared rent is 0 until entry 6 wires it
-  // in — the rent chip rides at 0 then, changing no figure.
+  // The slice of shared rent the lenders do not count: the (100 − rentPct) remainder of the
+  // equity picks' share-scaled rent (story HB-7 entry 6), 0 when nothing is picked.
   const rentExcludedMonthlyCents = PlannerDecimal(input.sharedRentMonthlyCents)
     .times(new PlannerDecimal(100).minus(rentIncludedPercent))
     .dividedBy(100)

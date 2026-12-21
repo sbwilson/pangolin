@@ -8,13 +8,8 @@
 import { Link } from "@tanstack/react-router";
 import type { HomeBuyingPlan } from "../api.ts";
 import { formatWholeDollars } from "../lib/money.ts";
-import { quickRatePills } from "../lib/rate-pills.ts";
+import { PILL, PILL_ON, quickRatePills } from "../lib/rate-pills.ts";
 import { cn } from "../lib/utils.ts";
-
-/** The pill classes — the planner's own, mirrored here (HomeBuyingPage.tsx:214–216). */
-const PILL =
-  "inline-flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1 text-xs tabular-nums text-foreground";
-const PILL_ON = "border-primary bg-primary font-semibold text-primary-foreground";
 
 export interface HomeBuyingGlimpseCardProps {
   readonly plan: HomeBuyingPlan;

@@ -3,7 +3,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
 import type { Browser, Page } from "@playwright/test";
-import { firstSessionFile, loadAccount, signInWithPassword } from "./helpers/account.ts";
+import {
+  firstSessionFile,
+  loadAccount,
+  alexSession as sharedAlexSession,
+  signInWithPassword,
+} from "./helpers/account.ts";
 import { expect, test, watchCsp } from "./helpers/csp.ts";
 
 const statementFixtures = join(
@@ -20,48 +25,31 @@ const llmBase = process.env.E2E_LLM_BASE_URL ?? "http://127.0.0.1:4111";
 
 let signedIn: Promise<string | undefined> | undefined;
 
-async function alexSession(browser: Browser): Promise<string | undefined> {
-  if (existsSync(firstSessionFile)) {
-    return firstSessionFile;
-  }
-  try {
-    const context = await browser.newContext();
-    const page = await context.newPage();
-    const res = await page.request.get("/api/accounts");
-    await context.close();
-    if (res.status() === 200) {
-      return undefined;
-    }
-  } catch {
-    // continue to sign-in attempt
-  }
-
+/**
+ * The signed-in storage state for the audits, or `undefined` when the server answers the
+ * auth-gated API to an anonymous request — demo mode, where a bare context is the right
+ * state. Once a session is needed, the shared `alexSession` handles it: it validates the
+ * stored session before trusting it and re-signs in when the probe fails.
+ */
+function alexSession(browser: Browser): Promise<string | undefined> {
   signedIn ??= (async () => {
-    const account = loadAccount();
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const context = await browser.newContext();
+    if (!existsSync(firstSessionFile)) {
       try {
-        const page = await context.newPage();
-        await signInWithPassword(page, account);
-        const landed = await page
-          .getByText("Signed in as Alex")
-          .waitFor({ timeout: 10_000 })
-          .then(
-            () => true,
-            () => false,
-          );
-        if (landed) {
-          await context.storageState({ path: firstSessionFile });
-          return firstSessionFile;
+        const context = await browser.newContext();
+        try {
+          const page = await context.newPage();
+          const res = await page.request.get("/api/accounts");
+          if (res.status() === 200) {
+            return undefined;
+          }
+        } finally {
+          await context.close();
         }
       } catch {
-        // Transient error during sign in attempt; proceed to wait and retry
-      } finally {
-        await context.close();
+        // continue to the shared sign-in
       }
-      await new Promise((resolve) => setTimeout(resolve, 30_000 - (Date.now() % 30_000) + 500));
     }
-    throw new Error("Alex could not sign in with password and TOTP (twice)");
+    return sharedAlexSession(browser);
   })();
   return signedIn;
 }

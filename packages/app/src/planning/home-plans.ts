@@ -10,13 +10,12 @@
 import { formatInstant } from "@pangolin/shared/temporal";
 import { z } from "zod";
 import { AppError, parseInput } from "../errors.ts";
-import { ratePercentInput } from "../loans/loan-terms.ts";
 import type { HomePlanRow } from "../ports/unit-of-work.ts";
 import { type UseCaseContext, write } from "../write.ts";
 import {
-  boundedPercent,
   homeBuying,
   homeBuyingScenarioInput,
+  homeBuyingTypedInputsShape,
   propertyChoicesInput,
 } from "./home-buying.ts";
 
@@ -82,23 +81,14 @@ export interface HomePlanView {
 }
 
 /**
- * The stored typed inputs (Code Map): `homeBuyingInput`'s typed fields minus
- * `scenarios`/`calculatorAmountCents`/`properties`, plus the optional selected card's name.
- * Strict like the compute route's body: an unknown key answers 400.
+ * The stored typed inputs (Code Map): the compute body's shared `homeBuyingTypedInputsShape`
+ * verbatim — same fields, bounds and strictness, no re-declaration to drift — plus the
+ * optional selected card's name. Strict like the compute route's body: an unknown key
+ * answers 400.
  */
 const savedInputsInput = z
   .object({
-    takeHomeFortnightlyCents: z.int().nonnegative().optional(),
-    usualSpendingMonthlyCents: z.int().nonnegative().optional(),
-    depositCents: z.int().nonnegative().optional(),
-    homeCostsMonthlyCents: z.int().nonnegative().optional(),
-    termYears: z.int().min(1).max(50).optional(),
-    annualRatePercent: ratePercentInput.optional(),
-    bufferPercentagePoints: boundedPercent("0", "10").optional(),
-    livingExpensesMonthlyCents: z.int().min(0).max(10_000_000).optional(),
-    rentIncludedPercent: boundedPercent("0", "100").optional(),
-    cardRatePercentPerMonth: boundedPercent("0", "10").optional(),
-    dtiMultiple: boundedPercent("1", "15").optional(),
+    ...homeBuyingTypedInputsShape,
     /** Which card was selected at save time — top-level rate/term duplicate one card's. */
     selectedScenarioName: z.string().trim().min(1).max(40).optional(),
   })

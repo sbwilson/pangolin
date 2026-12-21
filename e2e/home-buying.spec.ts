@@ -6,7 +6,7 @@
 // byte-identical. Nothing hard-codes the seed: every figure is read from
 // POST /api/planning/home-buying and compared with what the page renders; only the income,
 // chip value and scenario rate the test itself types are pinned.
-import type { Page } from "@playwright/test";
+import type { APIResponse, Page } from "@playwright/test";
 import { loadAccount, partnerSessionFile, signInWithPassword } from "./helpers/account.ts";
 import { expect, test, watchCsp } from "./helpers/csp.ts";
 
@@ -44,22 +44,64 @@ interface HomeBuyingBody {
   properties?: { id: string; name: string; muted?: boolean; equityCents?: number }[];
 }
 
-async function plan(page: Page, body: Record<string, unknown> = {}): Promise<HomeBuyingBody> {
+/**
+ * The compute POST with the Origin the CSRF guard expects, its ok checked. `plan` parses
+ * the body; the raw response is what the byte-identity comparison reads — one POST shape
+ * for every caller, so the headers cannot drift between them.
+ */
+async function planResponse(page: Page, body: Record<string, unknown> = {}): Promise<APIResponse> {
   const res = await page.request.post("/api/planning/home-buying", {
     data: body,
     headers: { Origin: ORIGIN },
   });
   expect(res.ok()).toBeTruthy();
-  return (await res.json()) as HomeBuyingBody;
+  return res;
+}
+
+async function plan(page: Page, body: Record<string, unknown> = {}): Promise<HomeBuyingBody> {
+  return (await (await planResponse(page, body)).json()) as HomeBuyingBody;
 }
 
 const heroBorrow = (page: Page) => page.getByTestId("hero-borrow");
 
-test("the hero settles from the seeded shared data", async ({ page }) => {
+/** The three opening moves every planner test repeats: sign in as Alex, open the page,
+ *  wait for the hero to settle (while loading the card shows only a dash). */
+async function openPlanner(page: Page): Promise<void> {
   await signInWithPassword(page, loadAccount());
   await page.goto("/planning/home-buying");
-  // The settle: the hero figure arrives; while loading the card shows only a dash.
   await expect(heroBorrow(page)).toBeVisible();
+}
+
+interface ScenarioRowBody {
+  readonly name: string;
+  readonly annualRatePercent?: string;
+  readonly termYears?: number;
+  readonly properties?: readonly { readonly id: string; readonly choice: "equity" | "sell" }[];
+}
+
+/**
+ * The body the page sends once its scenario cards have landed: the opening plan's rate and
+ * term carry the top level and every named card defaults to the same opening figures —
+ * only what the test changes rides on the row — and `top` merges last, so a test can
+ * replace the top level (the rate typed into the selected card, the `properties` list).
+ */
+function scenarioBody(
+  opening: HomeBuyingBody,
+  rows: readonly ScenarioRowBody[],
+  top: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const annualRatePercent = opening.inputs.annualRatePercent;
+  const termYears = opening.inputs.termYears;
+  return {
+    annualRatePercent,
+    termYears,
+    scenarios: rows.map((row) => ({ annualRatePercent, termYears, ...row })),
+    ...top,
+  };
+}
+
+test("the hero settles from the seeded shared data", async ({ page }) => {
+  await openPlanner(page);
   const body = await plan(page);
   expect(body.status).toBe("ok");
   expect(body.hero).not.toBeNull();
@@ -80,9 +122,7 @@ test("the hero settles from the seeded shared data", async ({ page }) => {
 });
 
 test("an assumption chip recomputes the hero and resets back", async ({ page }) => {
-  await signInWithPassword(page, loadAccount());
-  await page.goto("/planning/home-buying");
-  await expect(heroBorrow(page)).toBeVisible();
+  await openPlanner(page);
   const before = await heroBorrow(page).textContent();
 
   // Buffer → 0: the loan is tested at the plain scenario rate, so the walk reaches further
@@ -104,9 +144,7 @@ test("an assumption chip recomputes the hero and resets back", async ({ page }) 
 });
 
 test("typing a fortnightly income recomputes the hero", async ({ page }) => {
-  await signInWithPassword(page, loadAccount());
-  await page.goto("/planning/home-buying");
-  await expect(heroBorrow(page)).toBeVisible();
+  await openPlanner(page);
   const before = await heroBorrow(page).textContent();
 
   // $7,000 a fortnight annualises to 1 820 000 cents a month — still above the assessed living
@@ -123,12 +161,7 @@ test("typing a fortnightly income recomputes the hero", async ({ page }) => {
 
 test("both partners receive byte-identical plans", async ({ page, browser, cspViolations }) => {
   await signInWithPassword(page, loadAccount());
-  const asAlex = await page.request.post("/api/planning/home-buying", {
-    data: {},
-    headers: { Origin: ORIGIN },
-  });
-  expect(asAlex.ok()).toBeTruthy();
-  const alexBody = await asAlex.text();
+  const alexBody = await (await planResponse(page)).text();
   expect(alexBody).toContain('"status":"ok"');
 
   // Sam acts with the session saved at registration (the ledger.spec idiom): the auth spec's
@@ -139,28 +172,20 @@ test("both partners receive byte-identical plans", async ({ page, browser, cspVi
   await watchCsp(samContext, cspViolations);
   try {
     const samPage = await samContext.newPage();
-    const asSam = await samPage.request.post("/api/planning/home-buying", {
-      data: {},
-      headers: { Origin: ORIGIN },
-    });
-    expect(asSam.ok()).toBeTruthy();
-    expect(await asSam.text()).toBe(alexBody);
+    expect(await (await planResponse(samPage)).text()).toBe(alexBody);
   } finally {
     await samContext.close();
   }
 });
 
 test("scenario cards sit side by side and answer the API rows", async ({ page }) => {
-  await signInWithPassword(page, loadAccount());
-  await page.goto("/planning/home-buying");
-  await expect(heroBorrow(page)).toBeVisible();
+  await openPlanner(page);
 
   // The seed: one card named for today, holding the rate the opening plan applied — nothing
   // hard-coded, the figure is read back from the API like every other one in this spec.
   const opening = await plan(page);
   expect(opening.inputs.annualRatePercent).toBeTruthy();
   const seedRate = opening.inputs.annualRatePercent;
-  const term = opening.inputs.termYears;
   await expect(page.getByTestId("scenarios-card")).toBeVisible();
   await expect(page.getByTestId("scenario-card-0")).toContainText("Today\u2019s rate");
   await expect(page.getByTestId("scenario-card-0")).toContainText(`${seedRate}%`);
@@ -189,15 +214,14 @@ test("scenario cards sit side by side and answer the API rows", async ({ page })
   // server's rows for the exact body the page sends must equal what the cards render, and
   // the selected row must equal the hero, cent for cent (the Design Notes' duplication).
   await page.getByTestId("rate-input").fill("7.25");
-  const body = await plan(page, {
-    annualRatePercent: "7.25",
-    termYears: term,
-    scenarios: [
-      { name: "Today\u2019s rate", annualRatePercent: seedRate, termYears: term },
-      { name: "B", annualRatePercent: seedRate, termYears: term },
-      { name: "C", annualRatePercent: "7.25", termYears: term },
-    ],
-  });
+  const body = await plan(
+    page,
+    scenarioBody(
+      opening,
+      [{ name: "Today\u2019s rate" }, { name: "B" }, { name: "C", annualRatePercent: "7.25" }],
+      { annualRatePercent: "7.25" },
+    ),
+  );
   expect(body.status).toBe("ok");
   expect(body.scenarios).toBeDefined();
   expect(body.scenarios!.length).toBe(3);
@@ -218,19 +242,12 @@ test("scenario cards sit side by side and answer the API rows", async ({ page })
 });
 
 test("the stress card answers the API rows and hatches the test-rate bar", async ({ page }) => {
-  await signInWithPassword(page, loadAccount());
-  await page.goto("/planning/home-buying");
+  await openPlanner(page);
   await expect(page.getByTestId("stress-card")).toBeVisible();
 
   // The body the page sends once its one seeded card lands — today's rate, nothing pinned.
   const opening = await plan(page);
-  const seedRate = opening.inputs.annualRatePercent;
-  const term = opening.inputs.termYears;
-  const body = await plan(page, {
-    annualRatePercent: seedRate,
-    termYears: term,
-    scenarios: [{ name: "Today\u2019s rate", annualRatePercent: seedRate, termYears: term }],
-  });
+  const body = await plan(page, scenarioBody(opening, [{ name: "Today\u2019s rate" }]));
   expect(body.stress).toBeDefined();
   const stress = body.stress!;
   // The hatched row is the plan rate plus the buffer chip — the lender card's "tests at"
@@ -262,9 +279,7 @@ test("the stress card answers the API rows and hatches the test-rate bar", async
 });
 
 test("owned properties: Use equity moves the hero and the place line", async ({ page }) => {
-  await signInWithPassword(page, loadAccount());
-  await page.goto("/planning/home-buying");
-  await expect(heroBorrow(page)).toBeVisible();
+  await openPlanner(page);
 
   // The card arrives with the settled scenario ask (the properties key rides it), listing
   // the shared properties oldest-first: Kestrel Lane precedes the HB-7 demos.
@@ -286,19 +301,13 @@ test("owned properties: Use equity moves the hero and the place line", async ({ 
     .getByTestId(`property-entry-${hawthorne.id}`)
     .getByRole("button", { name: "Use equity" })
     .click();
-  const picked = await plan(page, {
-    annualRatePercent: body.inputs.annualRatePercent,
-    termYears: body.inputs.termYears,
-    scenarios: [
-      {
-        name: "Today\u2019s rate",
-        annualRatePercent: body.inputs.annualRatePercent,
-        termYears: body.inputs.termYears,
-        properties: [{ id: hawthorne.id, choice: "equity" as const }],
-      },
-    ],
-    properties: [{ id: hawthorne.id, choice: "equity" as const }],
-  });
+  const equityPick = [{ id: hawthorne.id, choice: "equity" as const }];
+  const picked = await plan(
+    page,
+    scenarioBody(body, [{ name: "Today\u2019s rate", properties: equityPick }], {
+      properties: equityPick,
+    }),
+  );
   expect(picked.status).toBe("ok");
   await expect(heroBorrow(page)).toHaveText(WHOLE.format(picked.hero!.borrowCents / 100));
   await expect(page.getByTestId("deposit-line")).toContainText(
@@ -355,11 +364,9 @@ async function savePlanThroughUi(page: Page, name: string): Promise<void> {
 }
 
 test("saving the live plan appends a row carrying the API's headline figures", async ({ page }) => {
-  await signInWithPassword(page, loadAccount());
-  await page.goto("/planning/home-buying");
-  await expect(heroBorrow(page)).toBeVisible();
+  await openPlanner(page);
   // The card's list fetch resolves into one of two renderings, so this UI read cannot race
-  // the response event (finding 3): either the empty copy or a row means the fetch completed.
+  // the response event: either the empty copy or a row means the fetch completed.
   await expect(
     page.getByTestId("saved-plans-empty").or(page.locator("[data-testid^='saved-plan-']")).first(),
   ).toBeVisible();
@@ -369,18 +376,12 @@ test("saving the live plan appends a row carrying the API's headline figures", a
   // What the page saves is what the page asks: the seeded card drives the top level, so the
   // saved headline must equal this exact ask. Nothing here pins cents.
   const opening = await plan(page);
-  const live = await plan(page, {
-    annualRatePercent: opening.inputs.annualRatePercent,
-    termYears: opening.inputs.termYears,
-    scenarios: [
-      {
-        name: "Today\u2019s rate",
-        annualRatePercent: opening.inputs.annualRatePercent,
-        termYears: opening.inputs.termYears,
-      },
-    ],
-    properties: [],
-  });
+  const live = await plan(
+    page,
+    scenarioBody(opening, [{ name: "Today\u2019s rate" }], {
+      properties: [],
+    }),
+  );
 
   const name = `E2E save ${Date.now().toString(36)}`;
   await savePlanThroughUi(page, name);
@@ -402,9 +403,7 @@ test("saving the live plan appends a row carrying the API's headline figures", a
 });
 
 test("reopening a saved plan shows its headline beside today's recalculation", async ({ page }) => {
-  await signInWithPassword(page, loadAccount());
-  await page.goto("/planning/home-buying");
-  await expect(heroBorrow(page)).toBeVisible();
+  await openPlanner(page);
 
   const name = `E2E reopen ${Date.now().toString(36)}`;
   await savePlanThroughUi(page, name);

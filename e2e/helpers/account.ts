@@ -2,7 +2,7 @@
 // link comes from the server's data directory, and the first person's credentials are saved
 // for later specs to sign in with.
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Browser, expect, type Page } from "@playwright/test";
@@ -88,13 +88,38 @@ export async function saveRecoveryCodes(page: Page): Promise<string[]> {
 let signedIn: Promise<string> | undefined;
 
 /**
- * Signs Alex in once with password and TOTP and saves the session.
+ * Whether the stored session still authenticates: it is loaded into a fresh context and
+ * probes the auth-gated `/api/accounts`. Never throws — a failed probe is a stale session,
+ * never a trusted one.
+ */
+async function firstSessionValid(browser: Browser): Promise<boolean> {
+  try {
+    const context = await browser.newContext({ storageState: firstSessionFile });
+    try {
+      const page = await context.newPage();
+      const res = await page.request.get("/api/accounts");
+      return res.status() === 200;
+    } finally {
+      await context.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Signs Alex in once with password and TOTP and saves the session. A stored session is
+ * only trusted after the probe: on any non-200 (a restarted server drops the token) the
+ * file is deleted and the full sign-in runs, so every consumer gets a signed-in app.
  */
 export function alexSession(browser: Browser): Promise<string> {
-  if (existsSync(firstSessionFile)) {
-    return Promise.resolve(firstSessionFile);
-  }
   signedIn ??= (async () => {
+    if (existsSync(firstSessionFile)) {
+      if (await firstSessionValid(browser)) {
+        return firstSessionFile;
+      }
+      rmSync(firstSessionFile, { force: true });
+    }
     const account = loadAccount();
     for (let attempt = 0; attempt < 2; attempt++) {
       const context = await browser.newContext();

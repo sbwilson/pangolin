@@ -3,8 +3,9 @@
 // the web only formats and relays (HB-12) —
 // typed fields, the rate slider, the five assumption chips and the scenario cards post debounced
 // asks, the last plan stays on screen while one is in flight (dimmed to 60%), and a failed
-// recalc keeps the last figures with one plain message. The scenarios (story HB-8 entry 4) are
-// page state only: the selected card's rate/term ride the existing top-level overrides, the
+// recalc keeps the last figures with one plain message. The scenarios (story HB-8 entry 4)
+// are page state — a saved plan restores its own cards (story HB-9 entry 7): the selected
+// card's rate/term ride the existing top-level overrides, the
 // `scenarios` array adds the rows the Scenarios card shows, and each card keeps its own
 // property choices (entry 6) — flipping "Use equity | Sell it" moves the selected card's map,
 // which rides the top level as the rate and term do. Saved plans (story HB-9 entry 7) store
@@ -26,7 +27,7 @@ import { fetchHomePlans, saveHomePlan } from "../api.ts";
 import { MascotIcon } from "../components/MascotLogo.tsx";
 import { useHomeBuying } from "../hooks/useHomeBuying.ts";
 import { formatWholeDollars, parseCents } from "../lib/money.ts";
-import { quickRatePills } from "../lib/rate-pills.ts";
+import { decimalWithin, PILL, PILL_ON, quickRatePills, RATE_RE } from "../lib/rate-pills.ts";
 import { cn } from "../lib/utils.ts";
 
 /** Money text with thousands separators stripped — display, never arithmetic. */
@@ -35,13 +36,6 @@ const parseMoney = (text: string): number | undefined => parseCents(text.replace
 /** Whole dollars for a field's untouched echo: `$705,000` without the sign; blank with nothing to echo. */
 const echoDollars = (cents: number | null): string =>
   cents === null ? "" : formatWholeDollars(cents).replace(/^\$/, "");
-
-/**
- * A plain non-negative decimal-string percent — the exact shape the server's `ratePercentInput`
- * accepts (AD-13). The server sets no decimal places or ceiling, so neither does this: a derived
- * rate like `6.175` must pass, or the slider would show a fallback the plan never applied.
- */
-const RATE_RE = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
 
 type FieldKey =
   | "takeHome"
@@ -68,7 +62,7 @@ function buildOverrides(fields: TypedFields): HomeBuyingOverrides {
   money("deposit", "depositCents");
   money("homeCosts", "homeCostsMonthlyCents");
   const term = fields.termYears;
-  if (term !== undefined && /^\d+$/.test(term) && Number(term) >= 1 && Number(term) <= 50) {
+  if (term !== undefined && isTermText(term)) {
     overrides.termYears = Number(term);
   }
   const rate = fields.annualRatePercent;
@@ -118,8 +112,7 @@ let scenarioSeq = 0;
 const nextScenarioId = (): string => `scenario-${String(++scenarioSeq)}`;
 
 /** The wire bounds: a 0–100 % decimal string (the server's per-scenario `boundedPercent`). */
-const isRateText = (text: string): boolean =>
-  RATE_RE.test(text) && Number(text) >= 0 && Number(text) <= 100;
+const isRateText = (text: string): boolean => decimalWithin(0, 100)(text) !== undefined;
 
 /** A whole-year term inside 1–50. */
 const isTermText = (text: string): boolean =>
@@ -211,10 +204,6 @@ function CompareTile({
     </div>
   );
 }
-
-const PILL =
-  "inline-flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1 text-xs tabular-nums text-foreground";
-const PILL_ON = "border-primary bg-primary font-semibold text-primary-foreground";
 
 /** The `.sc` card: letter disc (the accessible select), name with pencil, rows and caption. */
 function ScenarioCard(props: {
@@ -823,12 +812,6 @@ function withoutEdit<K extends ChipKey>(edits: ChipEdits, key: K): ChipEdits {
   return next;
 }
 
-/** A decimal-string number inside `[min, max]`; anything else never reaches the request. */
-function decimalWithin(min: number, max: number) {
-  return (text: string): string | undefined =>
-    RATE_RE.test(text) && Number(text) >= min && Number(text) <= max ? text : undefined;
-}
-
 /**
  * One chip value editing in place, the AssumptionChips idiom: commits on Enter or blur, only
  * valid text ever reaches the server (invalid text keeps the editor open and marked), Escape
@@ -958,13 +941,14 @@ export function HomeBuyingPage() {
   const [fields, setFields] = useState<TypedFields>(() =>
     search.rate === undefined ? {} : { annualRatePercent: search.rate },
   );
-  // The assumption-chip overrides (story 15.3): page state and the request body only —
-  // nothing is stored, the server defaults what is absent.
+  // The assumption-chip overrides (story 15.3): page state and the request body only — the
+  // compute stores nothing, the server defaults what is absent; a saved plan (story HB-9
+  // entry 7) keeps its own copy of the chips in its stored inputs.
   const [chipEdits, setChipEdits] = useState<ChipEdits>({});
   const [editingChip, setEditingChip] = useState<ChipKey | null>(null);
-  // The scenario cards (story HB-8 entry 4): page state only, never stored. Seeded once when
-  // the first plan lands, from the rate and term that plan actually applied — the opening view
-  // keeps the Pangolin figures under a name.
+  // The scenario cards (story HB-8 entry 4): page state, seeded once when the first plan
+  // lands, from the rate and term that plan actually applied — the opening view
+  // keeps the Pangolin figures under a name; a saved plan restores its own cards (entry 7).
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editingNameId, setEditingNameId] = useState<string | null>(null);

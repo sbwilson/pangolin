@@ -17,7 +17,7 @@ import type {
 import { systemViewer } from "../system-viewer.ts";
 import { manualClock, memoryContext } from "../testing/fixtures.ts";
 import { personViewer } from "../viewer.ts";
-import { homeBuying } from "./home-buying.ts";
+import { homeBuying, homeBuyingInput } from "./home-buying.ts";
 import { homePlanSaveInput, listHomePlans, saveHomePlan } from "./home-plans.ts";
 
 const T = "2026-01-01T09:00:00Z";
@@ -369,5 +369,61 @@ describe("homePlanSaveInput", () => {
     expect(parsed.name).toBe("Pinned");
     expect(parsed.inputs.termYears).toBe(30);
     expect(parsed.inputs.dtiMultiple).toBe("6");
+  });
+});
+
+// The refactor sweep: `savedInputsInput` composes the compute body's
+// `homeBuyingTypedInputsShape`, so the eleven shared fields cannot drift — this pins the
+// accept/reject equivalence per field (the matrix's schema-equivalence row) on both routes'
+// bodies. Unique fields (`selectedScenarioName` on the save; `calculatorAmountCents`,
+// `scenarios`, `properties` on the compute) are the schemas' own business, not this table's.
+describe("saved inputs ↔ compute body: the shared typed-inputs shape", () => {
+  it("accepts and refuses every shared field at the same bounds", () => {
+    const cases: [string, unknown][] = [
+      ["takeHomeFortnightlyCents", 705_000],
+      ["takeHomeFortnightlyCents", -1],
+      ["usualSpendingMonthlyCents", 500_000],
+      ["usualSpendingMonthlyCents", 1.5],
+      ["depositCents", 0],
+      ["depositCents", -1],
+      ["homeCostsMonthlyCents", 12_000],
+      ["homeCostsMonthlyCents", -0.5],
+      ["termYears", 1],
+      ["termYears", 50],
+      ["termYears", 0],
+      ["termYears", 51],
+      ["annualRatePercent", "6.5"],
+      ["annualRatePercent", "six"],
+      ["bufferPercentagePoints", "0"],
+      ["bufferPercentagePoints", "10"],
+      ["bufferPercentagePoints", "11"],
+      ["bufferPercentagePoints", "-1"],
+      ["livingExpensesMonthlyCents", 0],
+      ["livingExpensesMonthlyCents", 10_000_000],
+      ["livingExpensesMonthlyCents", 10_000_001],
+      ["livingExpensesMonthlyCents", 12.5],
+      ["rentIncludedPercent", "0"],
+      ["rentIncludedPercent", "100"],
+      ["rentIncludedPercent", "101"],
+      ["cardRatePercentPerMonth", "3.8"],
+      ["cardRatePercentPerMonth", "10.5"],
+      ["dtiMultiple", "1"],
+      ["dtiMultiple", "15"],
+      ["dtiMultiple", "0"],
+      ["dtiMultiple", "16"],
+    ];
+    for (const [field, value] of cases) {
+      const saved = homePlanSaveInput.safeParse({
+        name: "Equivalence",
+        inputs: { [field]: value },
+      });
+      const compute = homeBuyingInput.safeParse({ [field]: value });
+      expect(saved.success, `${field}=${String(value)}`).toBe(compute.success);
+    }
+  });
+
+  it("keeps strictness on both: an unknown key answers either way exactly as before", () => {
+    expect(homePlanSaveInput.safeParse({ name: "E", inputs: { bogus: 1 } }).success).toBe(false);
+    expect(homeBuyingInput.safeParse({ bogus: 1 }).success).toBe(false);
   });
 });

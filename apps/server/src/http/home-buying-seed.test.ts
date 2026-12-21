@@ -153,18 +153,31 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** The compute-only ask, with the Origin the CSRF guard expects. */
-async function ask(body: unknown, user = "user-a"): Promise<{ status: number; body: any }> {
-  const res = await app.request("http://localhost:3000/api/planning/home-buying", {
-    method: "POST",
+/** The one request helper (15.9 finding 1): the Origin the CSRF guard expects, the session
+ *  cookie — none when `user` is null — and a JSON body only when one travels. `ask`,
+ *  `savePlan`, `listPlans` and the egress walk all ride this, so the headers cannot drift
+ *  between them. */
+async function api(
+  method: string,
+  path: string,
+  opts: { body?: unknown; user?: string | null } = {},
+): Promise<{ status: number; body: any }> {
+  const { body, user = "user-a" } = opts;
+  const res = await app.request(`http://localhost:3000${path}`, {
+    method,
     headers: {
-      cookie: `session=${user}`,
+      ...(user === null ? {} : { cookie: `session=${user}` }),
       origin: "http://localhost:3000",
       ...(body === undefined ? {} : { "content-type": "application/json" }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   return { status: res.status, body: await res.json().catch(() => null) };
+}
+
+/** The compute-only ask, with the Origin the CSRF guard expects. */
+function ask(body: unknown, user = "user-a"): Promise<{ status: number; body: any }> {
+  return api("POST", "/api/planning/home-buying", { body, user });
 }
 
 const auditCount = () =>
@@ -547,12 +560,8 @@ describe("POST /api/planning/home-buying on the seeded world", () => {
   });
 
   it("asks anonymous callers to sign in", async () => {
-    const res = await app.request("http://localhost:3000/api/planning/home-buying", {
-      method: "POST",
-      headers: { origin: "http://localhost:3000", "content-type": "application/json" },
-      body: "{}",
-    });
-    expect(res.status).toBe(401);
+    const { status } = await api("POST", "/api/planning/home-buying", { body: {}, user: null });
+    expect(status).toBe(401);
   });
 });
 
@@ -786,25 +795,10 @@ describe("owned properties on the seeded world (story HB-7 entry 6)", () => {
 // pick on Hawthorne Street moves the walk by its hand-computed −92 000 of headroom.
 describe("saved plans on the seeded world (story HB-9 entry 7)", () => {
   /** The save ask — a real write, so it posts the Origin the CSRF guard expects. */
-  async function savePlan(body: unknown, user = "user-a"): Promise<{ status: number; body: any }> {
-    const res = await app.request("http://localhost:3000/api/planning/home-plans", {
-      method: "POST",
-      headers: {
-        cookie: `session=${user}`,
-        origin: "http://localhost:3000",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(body),
-    });
-    return { status: res.status, body: await res.json().catch(() => null) };
-  }
+  const savePlan = (body: unknown, user = "user-a") =>
+    api("POST", "/api/planning/home-plans", { body, user });
 
-  async function listPlans(user = "user-a"): Promise<{ status: number; body: any }> {
-    const res = await app.request("http://localhost:3000/api/planning/home-plans", {
-      headers: { cookie: `session=${user}`, origin: "http://localhost:3000" },
-    });
-    return { status: res.status, body: await res.json().catch(() => null) };
-  }
+  const listPlans = (user = "user-a") => api("GET", "/api/planning/home-plans", { user });
 
   const planRowByName = (name: string) =>
     db
@@ -1037,24 +1031,6 @@ describe("saved plans on the seeded world (story HB-9 entry 7)", () => {
 // walk every planner route, and require the recorder stayed empty. The FY2027 HEM PATCH writes
 // the seed's own value (this file's header arithmetic) back, so it moves no data.
 describe("planner routes make no outbound call (HB-11)", () => {
-  async function hit(
-    method: string,
-    path: string,
-    body?: unknown,
-    user = "user-a",
-  ): Promise<{ status: number; body: unknown }> {
-    const res = await app.request(`http://localhost:3000${path}`, {
-      method,
-      headers: {
-        cookie: `session=${user}`,
-        origin: "http://localhost:3000",
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    return { status: res.status, body: await res.json().catch(() => null) };
-  }
-
   it("walks compute, saved plans, fy-config and cash-flow with fetch stubbed, and records zero calls", async () => {
     const calls: string[] = [];
     const original = globalThis.fetch;
@@ -1065,28 +1041,46 @@ describe("planner routes make no outbound call (HB-11)", () => {
     try {
       const compute = await ask({});
       expect(compute.status).toBe(200);
-      const saved = await hit("POST", "/api/planning/home-plans", {
-        name: "HB-11 egress",
-        inputs: {},
+      const saved = await api("POST", "/api/planning/home-plans", {
+        body: { name: "HB-11 egress", inputs: {} },
       });
       expect(saved.status).toBe(201);
-      const list = await hit("GET", "/api/planning/home-plans", undefined, "user-b");
+      const list = await api("GET", "/api/planning/home-plans", { user: "user-b" });
       expect(list.status).toBe(200);
       expect(JSON.stringify(list.body)).toContain("HB-11 egress");
-      const hem = await hit("GET", "/api/system/fy-config?fy=2027&key=hem");
+      const hem = await api("GET", "/api/system/fy-config?fy=2027&key=hem");
       expect(hem.status).toBe(200);
       expect(JSON.stringify(hem.body)).toContain("5800000");
-      const patched = await hit("PATCH", "/api/system/fy-config", {
-        fy: 2027,
-        key: "hem",
-        value: 5800000,
+      const patched = await api("PATCH", "/api/system/fy-config", {
+        body: { fy: 2027, key: "hem", value: 5800000 },
       });
       expect(patched.status).toBe(200);
-      const flow = await hit("GET", "/api/reports/cash-flow?from=2026-07-01&to=2026-09-30");
+      const flow = await api("GET", "/api/reports/cash-flow?from=2026-07-01&to=2026-09-30");
       expect(flow.status).toBe(200);
       expect(calls).toEqual([]);
     } finally {
       globalThis.fetch = original;
     }
+  });
+});
+
+// The refactor sweep (15.9 finding 1): the hoisted `api()` is what every request in this
+// file now rides. This pins its contract — the four call shapes it replaced (compute POST
+// with a body, unauthenticated POST, save POST, list GET) still answer `{status, body}` and
+// the session cookie rides only when a user is named. It adds no cent pins; the header
+// byte-identity is proven by the byte-compare tests above riding it unedited.
+describe("api() — the one request helper", () => {
+  it("answers {status, body} for each shape it replaced", async () => {
+    const compute = await ask({});
+    expect(compute.status).toBe(200);
+    expect((compute.body as { status: string }).status).toBe("ok");
+
+    const anon = await api("POST", "/api/planning/home-buying", { body: {}, user: null });
+    expect(anon.status).toBe(401);
+    expect((anon.body as { error: { code: string } }).error.code).toBe("Unauthenticated");
+
+    const list = await api("GET", "/api/planning/home-plans", { user: "user-b" });
+    expect(list.status).toBe(200);
+    expect(Array.isArray((list.body as { plans: unknown[] }).plans)).toBe(true);
   });
 });

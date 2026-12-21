@@ -3,18 +3,8 @@
 // the cards then fall back to what the GET already says. The answer is transient by design:
 // nothing here is persisted, so a reload starts from nothing typed.
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
 import { fetchLoanWhatIf, type LoanWhatIfAnswer, type LoanWhatIfScenario } from "../api.ts";
-
-/** Holds `value` back by `delayMs` of quiet: each change restarts the timer. */
-function useDebounced(value: string, delayMs: number): string {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), delayMs);
-    return () => clearTimeout(timer);
-  }, [value, delayMs]);
-  return debounced;
-}
+import { useDebounced } from "./useDebounced.ts";
 
 export interface LoanWhatIfState {
   /** The answer once one has come back; null while nothing is asked or none has landed. */
