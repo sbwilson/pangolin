@@ -249,6 +249,15 @@ test.describe("WCAG 2.2 AA accessibility audit", () => {
         await expect(page.getByRole("heading", { level: 2, name: "Cash flow" })).toBeVisible();
         await expect(page.getByText("Money in")).toBeVisible();
         await expect(page.getByText("Savings rate")).toBeVisible();
+        // The home buying glimpse (ticket 11): its figures ride the latest saved plan, and
+        // the "Estimates" tail stands up with the second column — the default 1280 px
+        // viewport is on `lg`. Wait both in before the audit reads the page.
+        await expect(page.getByTestId("glimpse-borrow")).toBeVisible();
+        await expect(
+          page
+            .getByTestId("glimpse-subline")
+            .getByText("Estimates, not a lender\u2019s offer (sadly).", { exact: true }),
+        ).toBeVisible();
         // Audit the range control with Custom's From and To open too.
         await page.getByRole("button", { name: "Custom" }).click();
         await expect(page.getByLabel("From")).toBeVisible();
@@ -259,6 +268,56 @@ test.describe("WCAG 2.2 AA accessibility audit", () => {
         expect(
           violations,
           `Violations on /cash-flow (${mode}): ${JSON.stringify(violations, null, 2)}`,
+        ).toEqual([]);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`/planning/home-buying in ${mode} mode passes WCAG 2.2 AA audit`, async ({
+      browser,
+      cspViolations,
+    }) => {
+      const storageState = await alexSession(browser);
+      const context = await browser.newContext({
+        colorScheme: mode,
+        ...(storageState ? { storageState } : {}),
+      });
+      try {
+        await watchCsp(context, cspViolations);
+        await context.addInitScript(
+          ({ m }: { m: string }) => {
+            try {
+              localStorage.setItem("pangolin_mode", m);
+            } catch {}
+          },
+          { m: mode },
+        );
+        const page = await context.newPage();
+        await page.goto("/planning/home-buying");
+        await page.waitForLoadState("domcontentloaded");
+        await expect(
+          page.getByRole("heading", { name: "How much can we borrow?", exact: true }),
+        ).toBeVisible();
+        // The five settle waits of the 320 px row below: the hero fetches on mount, the
+        // scenario/stress/properties cards ride the second debounced ask, and the saved-plans
+        // list fetches on mount — audit what the shopper actually reads.
+        await expect(page.getByTestId("hero-borrow")).toBeVisible();
+        await expect(page.getByTestId("scenarios-card")).toBeVisible();
+        await expect(page.getByTestId("stress-card")).toBeVisible();
+        await expect(page.getByTestId("properties-card")).toBeVisible();
+        await expect(page.getByTestId("saved-plans-card")).toBeVisible();
+        // The h1 disclaimer — exact-match unique beside the lender card's longer caption.
+        await expect(
+          page.getByText("Estimates, not a lender\u2019s offer (sadly).", { exact: true }),
+        ).toBeVisible();
+
+        await setMode(page, mode);
+
+        const violations = await auditPage(page);
+        expect(
+          violations,
+          `Violations on /planning/home-buying (${mode}): ${JSON.stringify(violations, null, 2)}`,
         ).toEqual([]);
       } finally {
         await context.close();

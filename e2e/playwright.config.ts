@@ -50,6 +50,7 @@ export default defineConfig({
             "pdf-import.spec.ts",
             "forecast.spec.ts",
             "loans-property-journey.spec.ts",
+            "home-buying-journey.spec.ts",
           ],
           dependencies: ["auth"],
           use: chrome,
@@ -84,11 +85,16 @@ export default defineConfig({
         // account with an unreadable line, and confirms its proposal away before axe runs.
         // loans-property-journey.spec runs here as well: it writes its "Journey home loan"
         // and leaves it in the world (no delete API), so it goes after reports, before axe.
+        // home-buying-journey.spec.ts likewise: it *saves* a home-buying plan through the UI
+        // and leaves it in the world (no delete API), so it too runs after reports, before
+        // axe — a saved plan must break nothing later, and the axe planner audit reads the
+        // fresh default plan with the journey's row sitting in the saved-plans card.
         {
           name: "accounts",
           testMatch: [
             "accounts.spec.ts",
             "loans-property-journey.spec.ts",
+            "home-buying-journey.spec.ts",
             "categorise.spec.ts",
             "loan-rate-change-proposal.spec.ts",
             "import.spec.ts",
