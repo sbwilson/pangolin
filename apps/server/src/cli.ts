@@ -39,9 +39,12 @@ import {
   isRealDay,
   type LoginChoice,
   type OpeningBalanceResult,
+  type ResetScope,
   type ResetUserOutput,
+  resetDataStopped,
   resetUserCommand,
   restoreStopped,
+  SETUP_LINK_FILE,
   type SeedResult,
   type StatusResult,
 } from "./admin/index.ts";
@@ -105,6 +108,16 @@ Commands:
                                 effects; a flag answers without the question, and with no
                                 terminal and no flag it refuses (the host's pangolin stops and
                                 starts the stack around it)
+  reset-data [--financial]      on a stopped stack: delete all financial data (accounts,
+    [--users] [--yes]           transactions, imports, snapshots, budgets, pay anchors, goals,
+                                loans, properties, learned payees, tags and rules) and cancel
+                                queued jobs, keeping sign-ins, settings and categories; --users
+                                also deletes the people and their sign-ins (logins, passkeys,
+                                sessions, recovery codes) — financial data cannot outlive its
+                                owners, so --users always wipes financial data too, and the
+                                server writes a fresh one-time first-login link at the next
+                                start; asks you to type RESET before deleting, unless --yes
+                                (the host's pangolin stops and starts the stack around it)
   --help                        show this help`;
 
 export interface CliIo {
@@ -703,6 +716,48 @@ async function restoreCli(
   return EXIT_OK;
 }
 
+/**
+ * `reset-data` on a stopped stack (there is deliberately no socket path: a wipe never sits
+ * behind a route the server answers). Prints what is about to be deleted, confirms, reports.
+ */
+async function resetDataCli(
+  config: Config,
+  options: CliOptions,
+  scope: ResetScope,
+  yes: boolean,
+): Promise<number> {
+  const { io } = options;
+  const result = await resetDataStopped({
+    config,
+    migrationsDir: options.migrationsDir,
+    scope,
+    yes,
+    ask: options.ask ?? askOnTerminal,
+    out: io.out,
+  });
+  if (!result.ok) {
+    if (result.failed === "refused") io.out("Nothing was deleted.");
+    else io.err(`pangolin: ${result.message}`);
+    return EXIT_FAILED;
+  }
+  const rows = Object.values(result.deleted ?? {}).reduce((sum, n) => sum + n, 0);
+  io.out(
+    scope === "everything"
+      ? `Deleted the household's financial data and sign-ins (${rows} rows).`
+      : `Deleted the household's financial data (${rows} rows).`,
+  );
+  if (result.attachmentsRemoved === true) io.out("Removed the stored statement and logo files.");
+  if ((result.jobsCancelled ?? 0) > 0) {
+    io.out(`Cancelled ${result.jobsCancelled} queued job${result.jobsCancelled === 1 ? "" : "s"}`);
+  }
+  if (result.setupLinkFileRemoved === true) io.out(`Removed the stale ${SETUP_LINK_FILE}.`);
+  if (scope === "everything") {
+    io.out("On the next start the server writes a fresh one-time first-login link.");
+  }
+  io.out("Backups are untouched: sudo pangolin restore can bring an earlier snapshot back.");
+  return EXIT_OK;
+}
+
 const SNAPSHOT_REF = /^(?:latest|[0-9a-f]{4,64})$/;
 
 /** Runs the CLI with `argv` (the arguments after the script) and returns its exit code. */
@@ -725,6 +780,7 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
       "reset-user",
       "backup",
       "restore",
+      "reset-data",
       "confirm-bundle",
       "seed",
       "categorise",
@@ -820,6 +876,25 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
       "restore asks whether to restore the snapshot's credentials or keep the current ones, and there is no terminal to ask on: pass --restore-credentials or --keep-credentials",
     );
   }
+  let resetScope: ResetScope = "financial";
+  let resetYes = false;
+  if (command === "reset-data") {
+    const known = ["--financial", "--users", "--yes"];
+    const unknown = flags.find((flag) => !known.includes(flag));
+    if (unknown !== undefined) return usage(`unknown option ${JSON.stringify(unknown)}`);
+    if (new Set(flags).size !== flags.length) {
+      const repeated = flags.find((arg, i) => flags.indexOf(arg) !== i) as string;
+      return usage(`repeated option ${repeated}`);
+    }
+    if (operands.length > 0) return usage("reset-data takes no arguments besides its flags");
+    resetScope = flags.includes("--users") ? "everything" : "financial";
+    resetYes = flags.includes("--yes");
+    if (!resetYes && !(options.interactive ?? process.stdin.isTTY)) {
+      return usage(
+        "reset-data asks you to type RESET to confirm, and there is no terminal to ask on: pass --yes to delete without asking",
+      );
+    }
+  }
 
   let config: Config;
   try {
@@ -836,6 +911,8 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
         return await backupCli(config, options);
       case "restore":
         return await restoreCli(config, options, ref, flag);
+      case "reset-data":
+        return await resetDataCli(config, options, resetScope, resetYes);
       case "confirm-bundle":
         return await confirmBundleCli(config, io);
       case "seed":

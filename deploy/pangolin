@@ -2,13 +2,15 @@
 # pangolin: the Pangolin Money admin CLI on the host, installed to /usr/local/bin by install.sh.
 # It runs the CLI inside the container: over the admin socket when the stack runs, otherwise in a
 # one-off container of the same image (where `reset-user` takes the data-directory lock itself,
-# and `status` reports that the server is not running). `restore` stops the stack, runs in a
-# one-off container under that lock, and starts the stack again whatever the outcome.
+# and `status` reports that the server is not running). `restore` and `reset-data` stop the
+# stack, run in a one-off container under that lock, and start the stack again whatever the
+# outcome.
 #
 # Usage: sudo pangolin status
 #        sudo pangolin upgrade <tag>   (PANGOLIN_UPGRADE_TIMEOUT=<seconds> waits longer than 60s for healthy; polled every 3s, so the wait rounds up to a multiple of 3)
 #        sudo pangolin backup
 #        sudo pangolin restore [--restore-credentials|--keep-credentials] [snapshot|latest]
+#        sudo pangolin reset-data [--financial] [--users] [--yes]
 #        sudo pangolin reconfigure [--proxy-host IP[,...]] [--admin-network CIDR] [--dns IP[,...]] [--force]
 #        sudo pangolin reset-user <email|person-id>
 #        sudo pangolin confirm-bundle
@@ -341,6 +343,46 @@ if [ "${1:-}" = restore ]; then
   set -e
   trap - INT TERM
   compose up -d pangolin || die "the restore exited $code, but the stack did not start again"
+  exit "$code"
+fi
+
+# reset-data: stop → one-off run (which counts, confirms by typed RESET under the lock, and
+# wipes financial data, and with --users sign-ins too) → start. The stack comes back up even
+# when the run refuses or fails; nothing was deleted then.
+if [ "${1:-}" = reset-data ]; then
+  # Check the arguments before stopping anything: known flags, and --yes at most once.
+  shift
+  YES=0
+  BAD=0
+  for arg in "$@"; do
+    case "$arg" in
+      --yes) YES=$((YES + 1)) ;;
+      --financial | --users) ;;
+      *) BAD=1 ;;
+    esac
+  done
+  if [ $BAD -ne 0 ] || [ $YES -gt 1 ]; then
+    printf '%s\n' "pangolin: usage: pangolin reset-data [--financial] [--users] [--yes]" >&2
+    exit 2
+  fi
+  # Without --yes the CLI asks for a typed RESET, which needs a terminal: refuse now, before
+  # stopping anything. With --yes there is no question, so no terminal is needed (-T).
+  if [ $YES -eq 0 ] && [ ! -t 0 ]; then
+    printf '%s\n' "pangolin: reset-data asks you to type RESET to confirm, and there is no terminal to ask on: pass --yes to delete without asking" >&2
+    exit 2
+  fi
+  if [ $YES -eq 1 ]; then TTY_FLAG="-T"; else TTY_FLAG=""; fi
+  # Interrupted (Ctrl-C, SIGTERM) during the one-off run: start the stack again all the same.
+  trap 'trap - INT TERM; compose up -d pangolin; exit 130' INT
+  trap 'trap - INT TERM; compose up -d pangolin; exit 143' TERM
+  compose stop pangolin || die "could not stop the stack"
+  set +e
+  # shellcheck disable=SC2086
+  compose run --rm --no-deps $TTY_FLAG pangolin node dist/cli.js reset-data "$@"
+  code=$?
+  set -e
+  trap - INT TERM
+  compose up -d pangolin || die "reset-data exited $code, but the stack did not start again"
   exit "$code"
 fi
 

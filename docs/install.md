@@ -412,6 +412,7 @@ never on the data disk), so the CLI never opens the database beside the server. 
 sudo pangolin status                       # version, schema, readiness, jobs, last backup
 sudo pangolin backup                       # back up now
 sudo pangolin restore latest               # restore the newest backup (see section 10)
+sudo pangolin reset-data --yes             # delete all financial data (stopped stack; see section 10)
 sudo pangolin reset-user alex@example.com  # both of you locked out: reset one person
 sudo pangolin confirm-bundle               # the recovery bundle is stored safely (section 7)
 sudo pangolin reconfigure --proxy-host 192.168.1.10  # move the proxy pair / admin network / DNS
@@ -434,6 +435,18 @@ sudo pangolin --help
   nothing. With no bundle id set it exits 1 ("no recovery bundle id is set"); re-run
   `install.sh` to add one.
 - **`backup`** and **`restore`**: see [Backups and restore](#10-backups-and-restore).
+- **`reset-data [--financial] [--users] [--yes]`** deletes the household's data on a stopped stack,
+  like `restore` never through a route. By default (`--financial`) it wipes accounts,
+  transactions, imports and their stored files, budgets, pay anchors, goals, loans, properties
+  and everything the app learned (payees, tags, rules, suggestions, review items), and marks
+  queued jobs dead — sign-ins, settings, categories and the audit log stay, and afterwards
+  `pangolin seed` can fill the empty ledger with a demo household. `--users` also deletes the
+  people and their sign-ins (logins, passkeys, sessions, recovery codes), and the server writes a
+  fresh one-time first-login link to `/srv/pangolin/setup-link.txt` at the next start.
+  It stops the stack, prints what it is about to delete, asks you to type `RESET` (`--yes` skips
+  the question; with no terminal and no `--yes` it refuses, touching nothing), wipes in one
+  transaction, and starts the stack again whatever you answered. Backups are untouched: bring
+  anything back with `sudo pangolin restore`.
 - **`reconfigure [--proxy-host IP[,...]] [--admin-network CIDR] [--dns IP[,...]] [--force]`**
   re-addresses this host without editing `.env` by hand: it extracts the installer from the image
   `.env` pins and runs it with `--reconfigure` and your flags, so the proxy pair, the admin

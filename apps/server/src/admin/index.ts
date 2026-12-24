@@ -29,6 +29,17 @@ export {
 } from "./commands.ts";
 export { acquireDataDirLock, type DataDirLock, DataDirLocked, LOCK_FILE } from "./lock.ts";
 export {
+  collectCounts,
+  FINANCIAL_TABLES,
+  type ResetCounts,
+  type ResetDataDeps,
+  type ResetDataResult,
+  type ResetScope,
+  resetDataStopped,
+  USER_TABLES,
+  wipeData,
+} from "./reset-data.ts";
+export {
   type CredentialChoice,
   type CredentialOutcome,
   type RestoreDeps,

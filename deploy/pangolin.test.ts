@@ -784,3 +784,71 @@ describe("pangolin reconfigure", () => {
     expect(res.stdout).not.toContain("predating install.sh:");
   });
 });
+
+describe("pangolin reset-data (the host wrapper)", () => {
+  /** A docker stub that records every command; `compose run` exits with STUB_RESET_CODE. */
+  function resetEnv(extra: Record<string, string> = {}): Record<string, string> {
+    const bin = at("bin");
+    mkdirSync(bin, { recursive: true });
+    stub(bin, "docker", [
+      `echo "docker $*" >> "${at("cmd.log")}"`,
+      'case "$*" in',
+      '  *" run "*) [ -n "$STUB_RESET_CODE" ] && exit "$STUB_RESET_CODE"',
+      "    ;;",
+      "esac",
+      "exit 0",
+    ]);
+    return {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      PANGOLIN_HOME: homeDir,
+      HOME_DIR: homeDir,
+      ...extra,
+    };
+  }
+
+  function runReset(args: string[], extra: Record<string, string> = {}) {
+    const res = spawnSync(PANGOLIN, ["reset-data", ...args], {
+      encoding: "utf8",
+      env: resetEnv(extra),
+    });
+    return {
+      status: res.status,
+      stdout: res.stdout,
+      stderr: res.stderr,
+      logs: existsSync(at("cmd.log")) ? readFileSync(at("cmd.log"), "utf8") : "",
+    };
+  }
+
+  it("checks the arguments before stopping anything", () => {
+    for (const args of [["--everything"], ["--yes", "--yes"], ["latest"]]) {
+      const res = runReset(args);
+      expect(res.status, args.join(" ")).toBe(2);
+      expect(res.stderr).toContain("usage: pangolin reset-data");
+      expect(res.logs).toBe(""); // the stack was never touched
+    }
+  });
+
+  it("without --yes and without a terminal it refuses, before stopping the stack", () => {
+    const res = runReset([]);
+    expect(res.status).toBe(2);
+    expect(res.stderr).toContain("no terminal to ask on");
+    expect(res.logs).toBe("");
+  });
+
+  it("--yes needs no terminal: runs the one-off with -T and starts the stack again whatever it exits", () => {
+    const ok = runReset(["--yes"]);
+    expect(ok.status).toBe(0);
+    expect(ok.logs).toContain("run --rm --no-deps -T pangolin node dist/cli.js reset-data --yes");
+
+    // A refused or failing run still leaves the stack running again afterwards.
+    const failed = runReset(["--users", "--yes"], { STUB_RESET_CODE: "1" });
+    expect(failed.status).toBe(1);
+    expect(failed.logs).toContain(
+      "run --rm --no-deps -T pangolin node dist/cli.js reset-data --users --yes",
+    );
+    const lines = failed.logs.trimEnd().split("\n");
+    expect(lines.some((line) => line.includes("stop pangolin"))).toBe(true);
+    expect(lines[lines.length - 1]).toContain("up -d pangolin"); // the restart is last
+  });
+});

@@ -786,6 +786,144 @@ describe("pangolin backup and restore", { timeout: 20_000 }, () => {
   });
 });
 
+describe("pangolin reset-data", () => {
+  /** Money, an attachment file and a queued job on a stopped stack. */
+  function seedMoney(): void {
+    withDb((db) =>
+      db.exec(`
+        INSERT INTO person (id, display_name, colour, created_at, updated_at)
+        VALUES ('P1', 'Alex', '#112233', 't', 't');
+        INSERT INTO auth_user (id, name, email, email_verified, created_at, updated_at)
+        VALUES ('U1', 'Alex', 'alex@example.test', 0, 't', 't');
+        INSERT INTO account (id, name, type, currency, is_private, created_at, updated_at)
+        VALUES ('A1', 'Everyday', 'transaction', 'AUD', 0, 't', 't');
+        INSERT INTO "transaction" (id, account_id, posted_on, amount_cents, description_raw,
+          status, fingerprint, fingerprint_version, created_at, updated_at)
+        VALUES ('T1', 'A1', '2026-12-01', -500, 'TEST', 'posted', 'fp', 1, 't', 't');
+        INSERT INTO job (id, kind, lane, payload, status, attempts, max_attempts, run_at,
+          created_at, updated_at)
+        VALUES ('J1', 'test-local', 'local', '{}', 'pending', 0, 1,
+          '2099-01-01T00:00:00.000Z', 't', 't');
+      `),
+    );
+    mkdirSync(join(dataDir(), "attachments"), { recursive: true });
+    writeFileSync(join(dataDir(), "attachments", "abc"), "statement bytes");
+    writeFileSync(join(dataDir(), "setup-link.txt"), "https://example.test/setup/token\n");
+  }
+
+  const tableCount = (table: string) =>
+    withDb((db) => db.prepare(`SELECT count(*) FROM "${table}"`).pluck().get());
+
+  it("refuses bad arguments and a missing terminal before touching anything", async () => {
+    await boot();
+    await stop();
+    seedMoney();
+    // The terminal checks come first, so nothing is opened or deleted for a usage error.
+    expect(await cli(["reset-data"])).toMatchObject({ code: EXIT_USAGE, err: /no terminal/ });
+    expect(await cli(["reset-data", "--everything"])).toMatchObject({
+      code: EXIT_USAGE,
+      err: /unknown option "--everything"/,
+    });
+    expect(await cli(["reset-data", "--yes", "--yes"])).toMatchObject({
+      code: EXIT_USAGE,
+      err: /repeated option --yes/,
+    });
+    expect(await cli(["reset-data", "extra"])).toMatchObject({
+      code: EXIT_USAGE,
+      err: /takes no arguments/,
+    });
+    expect(tableCount("transaction")).toBe(1);
+  });
+
+  it("refuses while the stack runs (no socket path for a wipe), deleting nothing", async () => {
+    await boot();
+    seedMoney();
+    const result = await cli(["reset-data", "--yes"]);
+    expect(result).toMatchObject({ code: EXIT_FAILED, err: /stop the stack/ });
+    expect(tableCount("transaction")).toBe(1);
+    await stop();
+  });
+
+  it("--yes on a stopped stack wipes the money and keeps the person", async () => {
+    await boot();
+    await stop();
+    seedMoney();
+    const ask = async () => {
+      throw new Error("--yes must not ask");
+    };
+    const result = await cli(["reset-data", "--yes"], packageMigrationsDir, { ask });
+    expect(result.err).toBe("");
+    expect(result.code).toBe(EXIT_OK);
+    expect(result.out).toContain("All financial data will be deleted");
+    expect(result.out).toMatch(/To delete now: .*1 transaction.*/);
+    expect(result.out).toContain("Deleted the household's financial data (2 rows).");
+    expect(result.out).toContain("Removed the stored statement and logo files.");
+    // The boot's own queued jobs ride along: the seeded J1 is dead among them.
+    expect(result.out).toMatch(/Cancelled \d+ queued jobs?/);
+    expect(result.out).toContain("Backups are untouched");
+    expect(tableCount("transaction")).toBe(0);
+    expect(tableCount("account")).toBe(0);
+    expect(tableCount("attachment")).toBe(0);
+    expect(tableCount("person")).toBe(1);
+    expect(existsSync(join(dataDir(), "attachments", "abc"))).toBe(false);
+    // A kept scope keeps the setup-link file; the wipe keeps the pending job's dead body.
+    expect(existsSync(join(dataDir(), "setup-link.txt"))).toBe(true);
+    expect(
+      withDb((db) => db.prepare("SELECT status, last_error FROM job WHERE id = 'J1'").get()),
+    ).toEqual({ status: "dead", last_error: "reset-data" });
+  });
+
+  it("asks for a typed RESET: anything else backs out, RESET wipes", async () => {
+    await boot();
+    await stop();
+    seedMoney();
+    const aborted = await cli(["reset-data"], packageMigrationsDir, {
+      interactive: true,
+      ask: async (question) => {
+        expect(question).toContain("Type RESET");
+        return "reset"; // lower case is not the word
+      },
+    });
+    expect(aborted).toMatchObject({ code: EXIT_FAILED });
+    expect(aborted.out).toContain("Nothing was deleted.");
+    expect(tableCount("transaction")).toBe(1);
+
+    const wiped = await cli(["reset-data"], packageMigrationsDir, {
+      interactive: true,
+      ask: async () => "RESET",
+    });
+    expect(wiped.code).toBe(EXIT_OK);
+    expect(tableCount("transaction")).toBe(0);
+  });
+
+  it("--users also wipes people and sign-ins and clears the stale setup link", async () => {
+    await boot();
+    await stop();
+    seedMoney();
+    const result = await cli(["reset-data", "--users", "--yes"]);
+    expect(result.err).toBe("");
+    expect(result.code).toBe(EXIT_OK);
+    expect(result.out).toContain("every person's sign-in");
+    expect(result.out).toContain("Deleted the household's financial data and sign-ins");
+    expect(result.out).toContain("Removed the stale setup-link.txt.");
+    expect(result.out).toContain("writes a fresh one-time first-login link");
+    expect(tableCount("person")).toBe(0);
+    expect(tableCount("auth_user")).toBe(0);
+    expect(tableCount("transaction")).toBe(0);
+    expect(
+      withDb((db) =>
+        db.prepare("SELECT household_pay_anchor_person_id FROM household_settings").pluck().get(),
+      ),
+    ).toBeNull();
+    expect(existsSync(join(dataDir(), "setup-link.txt"))).toBe(false);
+  });
+
+  it("says there is no database when the server has never run here", async () => {
+    const result = await cli(["reset-data", "--yes"]);
+    expect(result).toMatchObject({ code: EXIT_FAILED, err: /never run/ });
+  });
+});
+
 describe("pangolin m1-report (the M1 gate's machine check)", () => {
   /** Imports into a new account through the app use cases, on a connection beside the server's. */
   function arrange(
