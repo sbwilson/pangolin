@@ -340,6 +340,60 @@ accounts: 5
 all check:upgrade copies and sidecars removed at 2026-12-24 01:15 UTC
 ```
 
+### Signed-in proof (home buying planner)
+
+```text
+2026-12-24, signed in as the owning partner at https://money-dev.net5.co
+/planning/home-buying renders the full planner on real data:
+  "How much can we borrow?" hero — lender-style headline under the
+  "Comfortably, without living on two-minute noodles" caption
+  "What's left if rates misbehave" rate-stress card
+  Scenarios · "What we're working with" · Repayments calculator · Saved plans
+  (the assumption chips drew no particular attention on the live page; their
+  editability is proven on this exact tag by the Playwright journey's
+  chip-tune beat in the green CI — run 51454949579 ci / Container and
+  end-to-end)
+anonymous probes on the epic's own routes, from outside:
+  POST /api/planning/home-buying -> 401
+  GET  /api/planning/home-plans  -> 401
+  POST /api/planning/home-plans  -> 401
+GET /planning/home-buying -> 200 (SPA shell; the planner itself needs a session)
+```
+
+## Deviations
+
+Everything above this section was captured and written by `scripts/release.sh`
+during the run, except the signed-in proof and this section: the Gate 3 accept
+was answered on the driver's own green evidence, and the signed-in check and
+the anonymous probes were performed and recorded afterwards, as a follow-up
+commit — the sequence the v0.2.11 review asked to be disclosed. About the run
+itself:
+
+1. **The driver exited 1 after a fully green close-out — the known
+   double-cleanup defect, recurring exactly as v0.2.11 Deviation 1.** All
+   twelve steps printed success — CI on `23e3175` (run 51451230148), release
+   run 51454949579 (all jobs), backup gate `16c08882`, upgrade to v0.2.12
+   with schema 38, pair proof, first backup `cb93803f`, acceptance, and
+   close-out commit `dd09517` pushed — and the ERR trap then fired with exit
+   1 and asked the tag-deletion question. Answered no; nothing was deleted,
+   and the tag stands at `23e3175`. Fixed the same day by `c8538ac`:
+   `cleanup()` now guards every command and clears the keepalive PID so the
+   second pass is a no-op. The open deferred-work entry is resolved by that
+   commit.
+2. **Three earlier work dirs contribute the repeated Pre-flight and
+   check:upgrade blocks, and one of them is empty.** Two earlier attempts
+   recorded evidence — their `check:upgrade` copies name `bbB18k` and
+   `6muIUr` (the final dry run) — and a third, `6NqdmU`, left an empty
+   evidence file: it died before pre-flight recorded anything, so nothing it
+   proved exists. Because each run imports its predecessors' `evidence.md`
+   verbatim, each import carries its own import headers nested inside: the
+   blocks below an `Imported evidence from a previous run` header are that
+   dir's file, headers and all, and the `check:upgrade` copy names are the
+   reliable fingerprint of which run did what. None of the earlier runs
+   mutated anything — no tag existed before Gate 1, origin/develop sat at
+   `0bf2f1f` until the driver's own page push, and `6NqdmU`'s empty evidence
+   proves it passed nothing.
+
 ## Decision
 
 Outcome: accepted.
