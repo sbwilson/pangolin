@@ -146,11 +146,21 @@ cap() {
 }
 
 cleanup() {
+  # Cleanup runs twice by design: finish() calls it directly, then the EXIT trap calls it again.
+  # Nothing inside may return nonzero, ever: with set -E the ERR trap fires the moment a command
+  # fails, and `return 0` cannot undo that. v0.2.12 proved it: the second cleanup killed the
+  # already-dead sudo keepalive, the bare `[ -n ... ] && kill` list failed, and the ERR trap
+  # printed "release failed (exit 1)" plus the tag-deletion question after an all-green run.
   local f
   for f in "${CLEAN_COPIES[@]:-}"; do
-    [ -n "$f" ] && rm -f "$f" "$f"-* 2>/dev/null
+    [ -n "$f" ] || continue
+    rm -f "$f" "$f"-* 2>/dev/null || true
   done
-  [ -n "$SUDO_KEEPALIVE_PID" ] && kill "$SUDO_KEEPALIVE_PID" 2>/dev/null
+  if [ -n "$SUDO_KEEPALIVE_PID" ]; then
+    kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+    wait "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+    SUDO_KEEPALIVE_PID=""
+  fi
   return 0
 }
 SUDO_KEEPALIVE_PID=""
